@@ -33,6 +33,21 @@ function stripMdExtension(path: string): string {
 	return name.endsWith('.md') ? name.slice(0, -3) : name;
 }
 
+function stringArraysEqual(
+	a: readonly string[],
+	b: readonly string[],
+): boolean {
+	if (a.length !== b.length) {
+		return false;
+	}
+	for (let i = 0; i < a.length; i++) {
+		if (a[i] !== b[i]) {
+			return false;
+		}
+	}
+	return true;
+}
+
 /**
  * In-memory knowledge graph manager with cheap dirty-tracking and
  * on-demand incremental synchronization backed by IndexedDB cache.
@@ -171,6 +186,144 @@ export class GraphIndex {
 			existing.isDirty = true;
 		}
 		this.emitDirtyCount();
+	}
+
+	private getOutgoingEdgeSignaturesFromCache(file: TFile): string[] {
+		const cache = this.app.metadataCache.getFileCache(file);
+		const signatures = new Set<string>();
+		const validIds = new Set(this.nodesMap.keys());
+
+		const addSig = (targetPath: string, kind: GraphEdge['kind']): void => {
+			if (targetPath !== file.path && validIds.has(targetPath)) {
+				signatures.add(`${targetPath}|${kind}`);
+			}
+		};
+
+		for (const embed of cache?.embeds ?? []) {
+			const dest = this.app.metadataCache.getFirstLinkpathDest(
+				embed.link,
+				file.path,
+			);
+			if (dest) {
+				addSig(dest.path, 'EMBED');
+			}
+		}
+		for (const fmLink of cache?.frontmatterLinks ?? []) {
+			const dest = this.app.metadataCache.getFirstLinkpathDest(
+				fmLink.link,
+				file.path,
+			);
+			if (dest) {
+				addSig(dest.path, 'FRONTMATTER');
+			}
+		}
+		for (const link of cache?.links ?? []) {
+			const dest = this.app.metadataCache.getFirstLinkpathDest(
+				link.link,
+				file.path,
+			);
+			if (dest) {
+				addSig(dest.path, 'LINK');
+			}
+		}
+
+		const resolved = this.app.metadataCache.resolvedLinks[file.path];
+		if (resolved) {
+			for (const targetPath of Object.keys(resolved)) {
+				const hasTyped =
+					signatures.has(`${targetPath}|LINK`) ||
+					signatures.has(`${targetPath}|EMBED`) ||
+					signatures.has(`${targetPath}|FRONTMATTER`);
+				if (!hasTyped) {
+					addSig(targetPath, 'LINK');
+				}
+			}
+		}
+
+		return Array.from(signatures).sort((a, b) => a.localeCompare(b));
+	}
+
+	/**
+	 * Checks whether a note's indexed fields or outgoing links actually changed
+	 * compared to the cached graph snapshot; clears or skips `isDirty` when unchanged.
+	 */
+	async checkFileDirtyOnMetadataChange(file: TAbstractFile): Promise<void> {
+		if (file.path === '.loreignore') {
+			const loaded = await loadLoreIgnoreFromAdapter(
+				this.app.vault.adapter,
+				normalizePath('.loreignore'),
+			);
+			if (loaded.raw === this.lastIgnoreRaw) {
+				return;
+			}
+			this.markFileDirty(file);
+			return;
+		}
+
+		if (!(file instanceof TFile) || file.extension !== 'md') {
+			return;
+		}
+
+		let ignoreRules = parseLoreIgnore(this.lastIgnoreRaw);
+		if (!this.lastIgnoreRaw) {
+			const loaded = await loadLoreIgnoreFromAdapter(
+				this.app.vault.adapter,
+				normalizePath('.loreignore'),
+			);
+			this.lastIgnoreRaw = loaded.raw;
+			ignoreRules = loaded.rules;
+		}
+
+		const existing = this.nodesMap.get(file.path);
+		const parsed = await parseVaultNote(
+			this.app,
+			file,
+			this.getSettings(),
+			ignoreRules,
+		);
+
+		if (!existing) {
+			if (parsed) {
+				this.markFileDirty(file);
+			}
+			return;
+		}
+
+		if (!parsed) {
+			// File became ignored by .loreignore or ai_ignore
+			this.markFileDirty(file);
+			return;
+		}
+
+		const candidate = this.applyStateOverride(parsed);
+		const currentSigs = this.getOutgoingEdgeSignaturesFromCache(file);
+		const existingSigs = this.edges
+			.filter((edge) => edge.sourceId === file.path)
+			.map((edge) => `${edge.targetId}|${edge.kind}`)
+			.sort((a, b) => a.localeCompare(b));
+
+		const isUnchanged =
+			candidate.title === existing.title &&
+			candidate.type === existing.type &&
+			candidate.content === existing.content &&
+			candidate.staticState.statusType === existing.staticState.statusType &&
+			candidate.staticState.statusNote === existing.staticState.statusNote &&
+			stringArraysEqual(candidate.aliases, existing.aliases) &&
+			stringArraysEqual(candidate.tags, existing.tags) &&
+			JSON.stringify(candidate.metadata) ===
+				JSON.stringify(existing.metadata) &&
+			stringArraysEqual(currentSigs, existingSigs);
+
+		if (isUnchanged) {
+			existing.mtime = file.stat.mtime;
+			existing.isDirty = false;
+			this.dirtyPaths.delete(file.path);
+			this.emitDirtyCount();
+		} else {
+			this.dirtyPaths.add(file.path);
+			existing.isDirty = true;
+			this.emitDirtyCount();
+		}
 	}
 
 	handleFileCreate(file: TAbstractFile): void {
