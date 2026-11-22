@@ -110,6 +110,16 @@ export interface ExperimentFlags {
 	logRetrievalTraces: boolean;
 }
 
+export interface EntityPoolSnapshot {
+	activeIds: string[];
+	dormantIds: string[];
+}
+
+export interface PersistedChatTurn {
+	role: 'user' | 'assistant';
+	content: string;
+}
+
 export interface PluginSettings {
 	uiLanguage: UiLanguage;
 	llmProvider: LlmProviderId;
@@ -127,6 +137,7 @@ export interface PluginSettings {
 	statusMappings: StatusMappings;
 	tokenBudgetDeep: number;
 	tokenBudgetLight: number;
+	contextWindowTokens: number;
 	eventsBudgetShare: number;
 	firstHopMaxCandidates: number;
 	historyTurns: number;
@@ -135,6 +146,9 @@ export interface PluginSettings {
 	mechanicsPromptPath: string;
 	experiment: ExperimentFlags;
 	onboardingDone: boolean;
+	customSelectedNodeIds: string[];
+	entityPoolSnapshot: EntityPoolSnapshot;
+	savedChatHistory: PersistedChatTurn[];
 }
 
 export interface CandidateScoreBreakdown {

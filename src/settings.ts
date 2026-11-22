@@ -88,6 +88,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	statusMappings: DEFAULT_STATUS_MAPPINGS,
 	tokenBudgetDeep: 10000,
 	tokenBudgetLight: 3500,
+	contextWindowTokens: 32000,
 	eventsBudgetShare: 0.4,
 	firstHopMaxCandidates: 8,
 	historyTurns: 5,
@@ -96,6 +97,9 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	mechanicsPromptPath: '',
 	experiment: DEFAULT_EXPERIMENT_FLAGS,
 	onboardingDone: false,
+	customSelectedNodeIds: [],
+	entityPoolSnapshot: { activeIds: [], dormantIds: [] },
+	savedChatHistory: [],
 };
 
 function cloneTypeMappings(mappings: TypeMapping[]): TypeMapping[] {
@@ -158,5 +162,22 @@ export function deepMergeSettings(
 			...defaults.experiment,
 			...(source.experiment ?? {}),
 		},
+		customSelectedNodeIds: Array.isArray(source.customSelectedNodeIds)
+			? [...source.customSelectedNodeIds]
+			: [...defaults.customSelectedNodeIds],
+		entityPoolSnapshot: {
+			activeIds: Array.isArray(source.entityPoolSnapshot?.activeIds)
+				? [...source.entityPoolSnapshot.activeIds]
+				: [...defaults.entityPoolSnapshot.activeIds],
+			dormantIds: Array.isArray(source.entityPoolSnapshot?.dormantIds)
+				? [...source.entityPoolSnapshot.dormantIds]
+				: [...defaults.entityPoolSnapshot.dormantIds],
+		},
+		savedChatHistory: Array.isArray(source.savedChatHistory)
+			? source.savedChatHistory.map((turn) => ({
+					role: turn.role,
+					content: turn.content,
+				}))
+			: [...defaults.savedChatHistory],
 	};
 }

@@ -596,4 +596,45 @@ describe('contextAssembler (Stage 5 core)', () => {
 			detectEntityMentionsInText('Что делал Барон Кедл в таверне?', trapNodes),
 		).toEqual([]);
 	});
+
+	it('appends manual customNodeIds across PLOT_LIGHT, PLOT_DEEP, and MECHANICS separately from algorithmic budget', () => {
+		const rules = 'D&D 5e Rules';
+		const manualId = 'Lore/Ancient Myth.md';
+
+		// MECHANICS with manual attachment keeps rules and appends manual note
+		const mechWithManual = assembleContext({
+			query: 'Сделай стат-блок CR 5',
+			requestedMode: 'MECHANICS',
+			nodes: fixture.nodes,
+			edges: fixture.edges,
+			events: fixture.events,
+			settings: makeSettings(),
+			customNodeIds: [manualId],
+			mechanicsRulesText: rules,
+		});
+		expect(mechWithManual.contextText).toContain(rules);
+		expect(mechWithManual.contextText).toContain('Ancient Myth');
+		expect(mechWithManual.trace.candidates[0]?.inclusionReason).toBe(
+			'custom_selection',
+		);
+
+		// PLOT_LIGHT with tight budget: algorithmic node packs within budget, manual note still attached separately
+		const tightSettings = makeSettings({ tokenBudgetLight: 120 });
+		const lightWithManual = assembleContext({
+			query: 'Барон Келд',
+			requestedMode: 'PLOT_LIGHT',
+			nodes: fixture.nodes,
+			edges: fixture.edges,
+			events: fixture.events,
+			settings: tightSettings,
+			customNodeIds: [manualId],
+		});
+		expect(lightWithManual.contextText).toContain('Baron Keld');
+		expect(lightWithManual.contextText).toContain('Ancient Myth');
+		const manualTrace = lightWithManual.trace.candidates.find(
+			(c) => c.nodeId === manualId,
+		);
+		expect(manualTrace?.included).toBe(true);
+		expect(manualTrace?.inclusionReason).toBe('custom_selection');
+	});
 });

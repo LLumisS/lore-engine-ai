@@ -265,11 +265,84 @@ function buildSectionFitBlock(
 	return null;
 }
 
+function buildManualCustomSelection(params: {
+	customIds: string[];
+	nodeById: Map<string, GraphNode>;
+	verifiedEvents: SessionEvent[];
+	disableTemporalStratification: boolean;
+	labels: ContextLabels;
+}): {
+	loreBlocks: string[];
+	candidates: TracedCandidate[];
+	eventLines: string[];
+	includedEventIds: string[];
+} {
+	const loreBlocks: string[] = [];
+	const candidates: TracedCandidate[] = [];
+
+	for (const id of params.customIds) {
+		const node = params.nodeById.get(id);
+		if (!node) {
+			continue;
+		}
+		const effectiveState = params.disableTemporalStratification
+			? { ...node.staticState }
+			: resolveEffectiveState(node, params.verifiedEvents);
+		const header = formatNodeHeader(
+			node,
+			effectiveState,
+			params.labels,
+			params.disableTemporalStratification,
+		);
+		const block = `${header}\n${node.content}`.trim();
+		const blockTokens = estimateTokens(`${block}\n\n`);
+		loreBlocks.push(block);
+
+		candidates.push({
+			nodeId: node.id,
+			title: node.title,
+			type: node.type,
+			effectiveState,
+			hopDistance: 0,
+			path: [node.id],
+			scoreBreakdown: {
+				semantic: 1,
+				proximity: 1,
+				typeBoost: 0,
+				degree: 0,
+				recency: 0,
+				total: 1,
+			},
+			included: true,
+			inclusionReason: 'custom_selection',
+			includedSections: node.sections.map((s) => s.heading),
+			tokenCount: blockTokens,
+		});
+	}
+
+	const selectedSet = new Set(params.customIds);
+	const eventLines: string[] = [];
+	const includedEventIds: string[] = [];
+	if (!params.disableTemporalStratification) {
+		for (const evt of params.verifiedEvents) {
+			if (evt.subjectIds.some((id) => selectedSet.has(id))) {
+				eventLines.push(
+					formatEventLine(evt, params.nodeById, params.labels),
+				);
+				includedEventIds.push(evt.id);
+			}
+		}
+	}
+
+	return { loreBlocks, candidates, eventLines, includedEventIds };
+}
+
 /**
  * Pure, deterministic GraphRAG context assembler.
  * Performs intent routing, anchor selection, depth-limited graph traversal,
  * multi-factor scoring with hub damping, temporal event stratification,
- * single-pass token budget packing, and full `RetrievalTrace` emission.
+ * single-pass token budget packing, manual attachment across all modes,
+ * and full `RetrievalTrace` emission.
  */
 export function assembleContext(params: AssembleContextParams): AssembledContext {
 	const now = params.now ?? Date.now();
@@ -301,29 +374,6 @@ export function assembleContext(params: AssembleContextParams): AssembledContext
 	const preferredTypes =
 		resolvedMode === 'MECHANICS' ? [] : inferredIntent.preferredTypes;
 
-	// 2. MECHANICS mode: 0 vault tokens, rules prompt only
-	if (resolvedMode === 'MECHANICS') {
-		return {
-			contextText: (params.mechanicsRulesText ?? '').trim(),
-			trace: {
-				query: params.query,
-				requestedMode: params.requestedMode,
-				resolvedMode: 'MECHANICS',
-				intentConfidence,
-				preferredTypes: [],
-				anchorIds: [],
-				activeEntityPoolIds: [],
-				candidates: [],
-				includedEventIds: [],
-				eventsTokens: 0,
-				baseLoreTokens: 0,
-				totalTokensUsed: 0,
-				tokenBudget: 0,
-				timestamp: now,
-			},
-		};
-	}
-
 	const verifiedEvents = params.events
 		.filter((event) => event.userVerified === true)
 		.sort((a, b) => {
@@ -336,75 +386,98 @@ export function assembleContext(params: AssembleContextParams): AssembledContext
 			return a.id.localeCompare(b.id);
 		});
 
+	const manualCustomIds = Array.from(
+		new Set((params.customNodeIds ?? []).filter((id) => nodeById.has(id))),
+	).sort((a, b) => a.localeCompare(b));
+	const manualCustomSet = new Set(manualCustomIds);
+
+	// 2. MECHANICS mode: 0 vault tokens unless manual notes are pinned separately
+	if (resolvedMode === 'MECHANICS') {
+		const rulesText = (params.mechanicsRulesText ?? '').trim();
+		if (manualCustomIds.length === 0) {
+			return {
+				contextText: rulesText,
+				trace: {
+					query: params.query,
+					requestedMode: params.requestedMode,
+					resolvedMode: 'MECHANICS',
+					intentConfidence,
+					preferredTypes: [],
+					anchorIds: [],
+					activeEntityPoolIds: [],
+					candidates: [],
+					includedEventIds: [],
+					eventsTokens: 0,
+					baseLoreTokens: 0,
+					totalTokensUsed: 0,
+					tokenBudget: 0,
+					timestamp: now,
+				},
+			};
+		}
+
+		const manual = buildManualCustomSelection({
+			customIds: manualCustomIds,
+			nodeById,
+			verifiedEvents,
+			disableTemporalStratification:
+				settings.experiment.disableTemporalStratification,
+			labels,
+		});
+		const baseLoreText =
+			manual.loreBlocks.length > 0
+				? `${labels.baseLore}\n\n${manual.loreBlocks.join('\n\n')}`
+				: '';
+		const eventsText =
+			manual.eventLines.length > 0
+				? `${labels.recentEvents}\n${manual.eventLines.join('\n')}`
+				: '';
+		const baseLoreTokens = baseLoreText ? estimateTokens(baseLoreText) : 0;
+		const eventsTokens = eventsText ? estimateTokens(eventsText) : 0;
+		const contextText = [rulesText, baseLoreText, eventsText]
+			.filter((part) => part.length > 0)
+			.join('\n\n');
+
+		return {
+			contextText,
+			trace: {
+				query: params.query,
+				requestedMode: params.requestedMode,
+				resolvedMode: 'MECHANICS',
+				intentConfidence,
+				preferredTypes: [],
+				anchorIds: [],
+				activeEntityPoolIds: [],
+				candidates: manual.candidates,
+				includedEventIds: manual.includedEventIds,
+				eventsTokens,
+				baseLoreTokens,
+				totalTokensUsed: baseLoreTokens + eventsTokens,
+				tokenBudget: 0,
+				timestamp: now,
+			},
+		};
+	}
+
 	// 3. CUSTOM mode: selected notes verbatim, no traversal, no budget truncation
 	if (resolvedMode === 'CUSTOM') {
-		const selectedIds = Array.from(
-			new Set(
-				(params.customNodeIds ?? []).filter((id) => nodeById.has(id)),
-			),
-		).sort((a, b) => a.localeCompare(b));
-
-		const customCandidates: TracedCandidate[] = [];
-		const loreBlocks: string[] = [];
-
-		for (const id of selectedIds) {
-			const node = nodeById.get(id)!;
-			const effectiveState = settings.experiment
-				.disableTemporalStratification
-				? { ...node.staticState }
-				: resolveEffectiveState(node, verifiedEvents);
-			const header = formatNodeHeader(
-				node,
-				effectiveState,
-				labels,
+		const manual = buildManualCustomSelection({
+			customIds: manualCustomIds,
+			nodeById,
+			verifiedEvents,
+			disableTemporalStratification:
 				settings.experiment.disableTemporalStratification,
-			);
-			const block = `${header}\n${node.content}`.trim();
-			const blockTokens = estimateTokens(`${block}\n\n`);
-			loreBlocks.push(block);
-
-			customCandidates.push({
-				nodeId: node.id,
-				title: node.title,
-				type: node.type,
-				effectiveState,
-				hopDistance: 0,
-				path: [node.id],
-				scoreBreakdown: {
-					semantic: 1,
-					proximity: 1,
-					typeBoost: 0,
-					degree: 0,
-					recency: 0,
-					total: 1,
-				},
-				included: true,
-				inclusionReason: 'custom_selection',
-				includedSections: node.sections.map((s) => s.heading),
-				tokenCount: blockTokens,
-			});
-		}
-
-		const selectedSet = new Set(selectedIds);
-		const eventLines: string[] = [];
-		const includedEventIds: string[] = [];
-		if (!settings.experiment.disableTemporalStratification) {
-			for (const evt of verifiedEvents) {
-				if (evt.subjectIds.some((id) => selectedSet.has(id))) {
-					eventLines.push(formatEventLine(evt, nodeById, labels));
-					includedEventIds.push(evt.id);
-				}
-			}
-		}
+			labels,
+		});
 
 		const sectionsOut: string[] = [];
 		const baseLoreText =
-			loreBlocks.length > 0
-				? `${labels.baseLore}\n\n${loreBlocks.join('\n\n')}`
+			manual.loreBlocks.length > 0
+				? `${labels.baseLore}\n\n${manual.loreBlocks.join('\n\n')}`
 				: '';
 		const eventsText =
-			eventLines.length > 0
-				? `${labels.recentEvents}\n${eventLines.join('\n')}`
+			manual.eventLines.length > 0
+				? `${labels.recentEvents}\n${manual.eventLines.join('\n')}`
 				: '';
 
 		if (baseLoreText) {
@@ -428,8 +501,8 @@ export function assembleContext(params: AssembleContextParams): AssembledContext
 				preferredTypes: [],
 				anchorIds: [],
 				activeEntityPoolIds: [],
-				candidates: customCandidates,
-				includedEventIds,
+				candidates: manual.candidates,
+				includedEventIds: manual.includedEventIds,
 				eventsTokens,
 				baseLoreTokens,
 				totalTokensUsed: baseLoreTokens + eventsTokens,
@@ -831,19 +904,25 @@ export function assembleContext(params: AssembleContextParams): AssembledContext
 		}
 	}
 
-	// 8. Greedy base lore packing within remaining budget
+	// 8. Greedy base lore packing within remaining algorithmic budget
 	let remainingLoreBudget = Math.max(0, effectiveBudget - eventsTokens);
 	const baseLoreHeaderCost = estimateTokens(`${labels.baseLore}\n\n`);
 	let headerPaid = false;
 	const loreBlocks: string[] = [];
+	const packedCandidates: TracedCandidate[] = [];
 
 	for (const entry of scoredEntries) {
+		if (manualCustomSet.has(entry.node.id)) {
+			// Manual attachments are appended verbatim below outside algorithmic token budget
+			continue;
+		}
 		const effectiveHeaderCost = headerPaid ? 0 : baseLoreHeaderCost;
 		const availableForBlock = remainingLoreBudget - effectiveHeaderCost;
 		if (availableForBlock <= 0) {
 			entry.candidate.included = false;
 			entry.candidate.exclusionReason = 'over_budget';
 			entry.candidate.tokenCount = 0;
+			packedCandidates.push(entry.candidate);
 			continue;
 		}
 
@@ -864,6 +943,7 @@ export function assembleContext(params: AssembleContextParams): AssembledContext
 			entry.candidate.included = false;
 			entry.candidate.exclusionReason = 'over_budget';
 			entry.candidate.tokenCount = 0;
+			packedCandidates.push(entry.candidate);
 			continue;
 		}
 
@@ -883,6 +963,30 @@ export function assembleContext(params: AssembleContextParams): AssembledContext
 		entry.candidate.inclusionReason = reason;
 		entry.candidate.includedSections = fit.includedSections;
 		entry.candidate.tokenCount = fit.tokens;
+		packedCandidates.push(entry.candidate);
+	}
+
+	// Append manually attached notes across PLOT_LIGHT/PLOT_DEEP separately from algorithmic token limit
+	if (manualCustomIds.length > 0) {
+		const manual = buildManualCustomSelection({
+			customIds: manualCustomIds,
+			nodeById,
+			verifiedEvents,
+			disableTemporalStratification:
+				settings.experiment.disableTemporalStratification,
+			labels,
+		});
+		loreBlocks.push(...manual.loreBlocks);
+		packedCandidates.push(...manual.candidates);
+		const existingEventIdSet = new Set(includedEventIds);
+		for (let i = 0; i < manual.includedEventIds.length; i++) {
+			const evtId = manual.includedEventIds[i]!;
+			if (!existingEventIdSet.has(evtId)) {
+				existingEventIdSet.add(evtId);
+				includedEventIds.push(evtId);
+				eventLines.push(manual.eventLines[i]!);
+			}
+		}
 	}
 
 	// Record any ai_ignore nodes that came in via activePoolIds in trace for full explainability
@@ -939,10 +1043,7 @@ export function assembleContext(params: AssembleContextParams): AssembledContext
 			preferredTypes,
 			anchorIds,
 			activeEntityPoolIds: activePoolIds,
-			candidates: [
-				...scoredEntries.map((e) => e.candidate),
-				...poolIgnoredTraces,
-			],
+			candidates: [...packedCandidates, ...poolIgnoredTraces],
 			includedEventIds,
 			eventsTokens: finalEventsTokens,
 			baseLoreTokens: finalBaseLoreTokens,
