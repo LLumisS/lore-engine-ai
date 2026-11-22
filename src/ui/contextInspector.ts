@@ -1,5 +1,5 @@
 import { Modal, Notice, Setting, type App } from 'obsidian';
-import { formatMessage, t } from '../i18n';
+import { formatMessage, getRetrievalModeLabel, t } from '../i18n';
 import type {
 	AssembledContext,
 	GraphNode,
@@ -70,7 +70,10 @@ export class ContextInspectorModal extends Modal {
 			.setName(t(this.lang, 'inspectorModeLabel'))
 			.addDropdown((dropdown) => {
 				for (const mode of INSPECTOR_MODES) {
-					dropdown.addOption(mode, mode);
+					dropdown.addOption(
+						mode,
+						getRetrievalModeLabel(this.lang, mode),
+					);
 				}
 				dropdown.setValue(this.selectedMode).onChange((value) => {
 					this.selectedMode = value as Exclude<
@@ -171,7 +174,7 @@ export class ContextInspectorModal extends Modal {
 		});
 		summaryCard.createDiv({
 			text: formatMessage(t(this.lang, 'inspectorSummaryLine'), {
-				mode: trace.resolvedMode,
+				mode: getRetrievalModeLabel(this.lang, trace.resolvedMode),
 				confidence: trace.intentConfidence.toFixed(2),
 				total: trace.totalTokensUsed,
 				budget: trace.tokenBudget,

@@ -1,4 +1,4 @@
-import type { UiLanguage } from '../types';
+import type { RetrievalMode, UiLanguage } from '../types';
 import { en, type TranslationDictionary, type TranslationKey } from './en';
 import { ru } from './ru';
 import { uk } from './uk';
@@ -27,6 +27,21 @@ export function formatMessage(
 		result = result.split(`{${key}}`).join(String(value));
 	}
 	return result;
+}
+
+const MODE_KEY_MAP: Record<RetrievalMode, TranslationKey> = {
+	AUTO: 'modeLabelAuto',
+	PLOT_DEEP: 'modeLabelPlotDeep',
+	PLOT_LIGHT: 'modeLabelPlotLight',
+	MECHANICS: 'modeLabelMechanics',
+	CUSTOM: 'modeLabelCustom',
+};
+
+export function getRetrievalModeLabel(
+	lang: UiLanguage,
+	mode: RetrievalMode,
+): string {
+	return t(lang, MODE_KEY_MAP[mode]);
 }
 
 export type { TranslationDictionary, TranslationKey };

@@ -1,92 +1,51 @@
-# Obsidian Sample Plugin
+# LoreEngine AI
 
-This is a sample plugin for Obsidian (https://obsidian.md).
+Context-aware GraphRAG assistant for TTRPG Game Masters in Obsidian (Pre-session Prep & Worldbuilding).
 
-This project uses TypeScript to provide type checking and documentation.
-The repo depends on the latest plugin API (obsidian.d.ts) in TypeScript Definition format, which contains TSDoc comments describing what it does.
+## Core Features
 
-This sample plugin demonstrates some of the basic functionality the plugin API can do.
+- **On-Demand Knowledge Graph & Vector Index**: Indexes Markdown notes, links, frontmatter, nested status tags, `.loreignore` rules, and section splits (`##`) on user sync, caching rebuildable graph/vector data locally in IndexedDB (`lore-engine-ai:<vaultName>`).
+- **Session Event Extraction & Dynamic State Tracking**: Extracts structured `SessionEvent` logs from session notes via LLM, supports GM review/editing, persists canonical history atomically in `events.json`, and tracks updated entity states (`ACTIVE`, `INACTIVE`, `TERMINATED`, `UNKNOWN`).
+- **Intent-Driven GraphRAG Context Assembly (`src/core/`)**:
+  - Multilingual (`uk` / `ru` / `en`) intent routing (`AUTO`, `PLOT_DEEP`, `PLOT_LIGHT`, `MECHANICS`, `CUSTOM`).
+  - Hybrid anchor search (deterministic Cyrillic BM25 + embeddings, degrading gracefully to BM25-only).
+  - Multi-factor scoring with hub damping for `META`/index notes, temporal stratification (`[БАЗОВИЙ ЛОР]` / `[АКТУАЛЬНІ ПОДІЇ]`), token-budget packing, and full `RetrievalTrace` inspection.
+- **GM Chat Sidebar & LRU Entity Pool**: Right-sidebar streaming chat (`LoreChatView`), active entity chips with automatic LRU eviction/wake-up, wikilink navigation (`[[Note]]`), custom multi-note selection mode, and ablation flags (`experiment.*`) with optional `traces.jsonl` logging.
 
-- Adds a ribbon icon, which shows a Notice when clicked.
-- Adds a command "Open modal (simple)" which opens a Modal.
-- Adds a plugin setting tab to the settings page.
-- Registers a global click event and outputs a Notice on click.
-- Registers a global interval which logs 'setInterval' to the console.
+## Commands
 
-## First time developing plugins?
+- **Open LoreEngine AI chat** (`open-chat`)
+- **Sync knowledge graph** (`sync-graph`)
+- **Parse session events** (`parse-session`, available inside the configured sessions folder)
+- **Context inspector** (`assemble-context`, `inspect-context`)
+- **Find anchors for query (Top-5)** (`find-anchors`)
+- **Edit note class and status** (`edit-note-metadata`)
+- **Show graph statistics** (`show-graph-stats`)
+- **Open onboarding wizard** (`open-onboarding`)
+- **Ping LLM connection** (`ping-llm`)
 
-Quick starting guide for new plugin devs:
+## Session & Persistence Behaviour
 
-- Check if [someone already developed a plugin for what you want](https://obsidian.md/plugins)! There might be an existing plugin similar enough that you can partner up with.
-- Make a copy of this repo as a template with the "Use this template" button (login to GitHub if you don't see it).
-- Clone your repo to a local development folder. For convenience, you can place this folder in your `.obsidian/plugins/your-plugin-name` folder.
-- Install NodeJS, then run `npm i` in the command line under your repo folder.
-- Run `npm run dev` to compile your plugin from `src/main.ts` to `main.js`.
-- Make changes to `src/main.ts` (or create new `.ts` files). Those changes should be automatically compiled into `main.js`.
-- Reload Obsidian to load the new version of your plugin.
-- Enable plugin in settings window.
-- For updates to the Obsidian API run `npm update` in the command line under your repo folder.
+- The active **LRU Entity Pool**, recent **chat history** (`savedChatHistory`, trimmed to `historyTurns`), and **`CUSTOM` mode note selections** (`customSelectedNodeIds`) are debounced and saved locally in `data.json` so your prep session resumes seamlessly after restarting Obsidian.
 
-## Releasing new releases
+## Development
 
-- Update your `manifest.json` with your new version number, such as `1.0.1`, and the minimum Obsidian version required for your latest release.
-- Update your `versions.json` file with `"new-plugin-version": "minimum-obsidian-version"` so older versions of Obsidian can download an older version of your plugin that's compatible.
-- Create new GitHub release using your new version number as the "Tag version". Use the exact version number, don't include a prefix `v`. See here for an example: https://github.com/obsidianmd/obsidian-sample-plugin/releases
-- Upload the files `manifest.json`, `main.js`, `styles.css` as binary attachments. Note: The manifest.json file must be in two places, first the root path of your repository and also in the release.
-- Publish the release.
-
-> You can simplify the version bump process by running `npm version patch`, `npm version minor` or `npm version major` after updating `minAppVersion` manually in `manifest.json`.
-> The command will bump version in `manifest.json` and `package.json`, and add the entry for the new version to `versions.json`
-
-## Adding your plugin to the community plugin list
-
-- Check the [plugin guidelines](https://docs.obsidian.md/Plugins/Releasing/Plugin+guidelines).
-- Publish an initial version.
-- Make sure you have a `README.md` file in the root of your repo.
-- Make a pull request at https://github.com/obsidianmd/obsidian-releases to add your plugin.
-
-## How to use
-
-- Clone this repo.
-- Make sure your NodeJS is at least v18 (`node --version`).
-- `npm i` to install dependencies.
-- `npm run dev` to start compilation in watch mode.
-
-## Manually installing the plugin
-
-- Copy over `main.js`, `styles.css`, `manifest.json` to your vault `VaultFolder/.obsidian/plugins/your-plugin-id/`.
-
-## Improve code quality with eslint
-
-- [ESLint](https://eslint.org/) is a tool that analyzes your code to quickly find problems. You can run ESLint against your plugin to find common bugs and ways to improve your code.
-- This project already has eslint preconfigured, you can invoke a check by running`npm run lint`
-- Together with a custom eslint [plugin](https://github.com/obsidianmd/eslint-plugin) for Obsidan specific code guidelines.
-- A GitHub action is preconfigured to automatically lint every commit on all branches.
-
-## Funding URL
-
-You can include funding URLs where people who use your plugin can financially support it.
-
-The simple way is to set the `fundingUrl` field to your link in your `manifest.json` file:
-
-```json
-{
-	"fundingUrl": "https://buymeacoffee.com"
-}
+```bash
+npm install
+npm run dev      # watch build
+npm run build    # typecheck + production main.js bundle
+npm test         # Vitest unit tests for pure core & parsers
+npm run lint     # eslint-plugin-obsidianmd checks
 ```
 
-If you have multiple URLs, you can also do:
+## Network Use and Privacy
 
-```json
-{
-	"fundingUrl": {
-		"Buy Me a Coffee": "https://buymeacoffee.com",
-		"GitHub Sponsor": "https://github.com/sponsors",
-		"Patreon": "https://www.patreon.com/"
-	}
-}
-```
-
-## API Documentation
-
-See https://docs.obsidian.md
+- **Local-first by default**: Out of the box, LoreEngine AI uses a local **Ollama** endpoint (`http://localhost:11434`). When Ollama is selected, no campaign data leaves your machine.
+- **Explicit opt-in for cloud APIs**: Cloud providers (**OpenAI**, **Anthropic**, **Google Gemini**) are disabled until you explicitly confirm the Cloud Consent dialog (`cloudConsentGiven: true` in settings). You can revoke consent at any time in **Settings → LoreEngine AI**.
+- **What data is sent**: When querying chat, session extraction, or generating embeddings, only the assembled context snippets, your prompt text, and (for embeddings) note text chunks are sent directly to your configured provider endpoint using your own API key (BYOK).
+- **Where data is stored locally**:
+  - **API keys & settings**: stored in plain text inside your vault's `.obsidian/plugins/lore-engine-ai/data.json` (do not share `data.json` or commit it to public repositories).
+  - **Session events & entity states**: `.obsidian/plugins/lore-engine-ai/events.json`.
+  - **Retrieval traces (disabled by default)**: when `experiment.logRetrievalTraces` is enabled, JSONL logs are written locally to `.obsidian/plugins/lore-engine-ai/traces.jsonl` (these logs contain queries, note paths, titles, and retrieval metadata).
+  - **Rebuildable caches**: graph snapshots and `Float32Array` embeddings are cached locally in browser IndexedDB (`lore-engine-ai:<vaultName>`).
+- **No telemetry**: The plugin sends zero hidden analytics, crash reports, or third-party telemetry, and never reads or writes files outside your vault.

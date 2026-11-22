@@ -42,5 +42,6 @@ export default class LoreEngineAIPlugin extends Plugin implements PluginBridge {
 
 	async saveSettings(): Promise<void> {
 		await this.saveData(this.settings);
+		this.loreApp?.onSettingsChanged();
 	}
 }

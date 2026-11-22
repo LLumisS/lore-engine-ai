@@ -1,6 +1,11 @@
 import { Notice, TFile, type Plugin } from 'obsidian';
 import { assembleContext } from './core/contextAssembler';
-import { matchEntityName } from './core/entityMatcher';
+import {
+	detectEntityMentionsInText,
+	matchEntityName,
+} from './core/entityMatcher';
+import { EntityPool, trimChatHistory } from './core/entityPool';
+import { calibrateTokenizer, estimateTokens } from './core/tokenizer';
 import {
 	GraphStatsModal,
 	OnboardingWizardModal,
@@ -9,6 +14,7 @@ import {
 	CloudConsentModal,
 	LoreEngineSettingTab,
 	PingLlmModal,
+	PROVIDER_LABELS,
 	type LoreEnginePluginHost,
 } from './config/settingsTab';
 import {
@@ -26,19 +32,33 @@ import { isPathInSessionFolder } from './engine/vaultParser';
 import { VectorIndex } from './engine/vectorIndex';
 import { formatMessage, t } from './i18n';
 import { createEmbeddingProvider, createLlmProvider } from './llm/llmProvider';
+import { getChatLoreSystemPrompt } from './llm/prompts';
 import type {
 	AssembledContext,
+	LlmProviderId,
+	PersistedChatTurn,
 	PluginSettings,
 	RetrievalMode,
 	SessionEvent,
 	StatusType,
 } from './types';
+import {
+	LoreChatView,
+	VIEW_TYPE_LORE_CHAT,
+	type ChatTurnResult,
+	type LoreChatViewHost,
+} from './ui/chatView';
 import { ContextInspectorModal } from './ui/contextInspector';
+import { CustomContextModal } from './ui/customContextModal';
 import {
 	AnchorSearchModal,
 	NoteMetadataModal,
 	SessionEventPreviewModal,
 } from './ui/eventModal';
+
+const SESSION_PERSIST_DEBOUNCE_MS = 600;
+const VECTOR_FALLBACK_TIMEOUT_MS = 2500;
+const VECTOR_MENTION_THRESHOLD = 0.85;
 
 export interface PluginBridge extends Plugin, LoreEnginePluginHost {
 	settings: PluginSettings;
@@ -49,19 +69,21 @@ export interface PluginBridge extends Plugin, LoreEnginePluginHost {
  * Composition root assembling LoreEngine AI services, event listeners,
  * sync orchestration, and modals. Keeps `src/main.ts` strictly lifecycle-only.
  */
-export class LoreEngineApp {
+export class LoreEngineApp implements LoreChatViewHost {
 	private readonly plugin: PluginBridge;
 	private readonly pluginDir: string;
 	private readonly storage: GraphStorage;
 	private readonly graphIndex: GraphIndex;
 	private readonly vectorIndex: VectorIndex;
 	private readonly eventManager: EventManager;
+	private readonly entityPool: EntityPool;
 
 	private statusBarEl: HTMLElement | null = null;
 	private unsubscribeDirty: (() => void) | null = null;
 	private activeAbortControllers = new Set<AbortController>();
 	private pendingSelfMetadataUpdates = new Set<string>();
 	private lastAssembledContext: AssembledContext | null = null;
+	private persistTimerId: number | null = null;
 
 	constructor(plugin: PluginBridge) {
 		this.plugin = plugin;
@@ -79,11 +101,20 @@ export class LoreEngineApp {
 			() => this.eventManager.getEntityStateOverrides(),
 		);
 		this.vectorIndex = new VectorIndex(this.storage);
+		this.entityPool = new EntityPool(
+			plugin.settings.entityPoolSize,
+			plugin.settings.entityPoolSnapshot,
+		);
 	}
 
 	initialize(): void {
 		const app = this.plugin.app;
 		const lang = this.plugin.settings.uiLanguage;
+
+		this.plugin.registerView(
+			VIEW_TYPE_LORE_CHAT,
+			(leaf) => new LoreChatView(leaf, this),
+		);
 
 		this.statusBarEl = this.plugin.addStatusBarItem();
 		this.statusBarEl.addClass('lore-status-bar-item');
@@ -97,14 +128,15 @@ export class LoreEngineApp {
 
 		this.unsubscribeDirty = this.graphIndex.onDirtyChange((count) => {
 			this.updateStatusBar(count);
+			this.refreshChatViews();
 		});
 		this.updateStatusBar(0);
 
 		this.plugin.addRibbonIcon(
 			'dice',
-			t(lang, 'ribbonGreetTooltip'),
+			t(lang, 'commandOpenChatName'),
 			() => {
-				new Notice(t(this.plugin.settings.uiLanguage, 'helloNotice'));
+				void this.toggleChatView();
 			},
 		);
 
@@ -128,6 +160,7 @@ export class LoreEngineApp {
 				t(this.plugin.settings.uiLanguage, 'eventsCorruptedBackupNotice'),
 			);
 		}
+		this.refreshChatViews();
 
 		this.plugin.registerEvent(
 			app.metadataCache.on('changed', (file) => {
@@ -135,7 +168,7 @@ export class LoreEngineApp {
 					void this.graphIndex.refreshSingleFile(file);
 					return;
 				}
-				this.graphIndex.markFileDirty(file);
+				void this.graphIndex.checkFileDirtyOnMetadataChange(file);
 			}),
 		);
 		this.plugin.registerEvent(
@@ -147,12 +180,46 @@ export class LoreEngineApp {
 			app.vault.on('delete', (file) => {
 				this.graphIndex.handleFileDelete(file);
 				void this.eventManager.handleNoteDelete(file.path);
+				const validIds = new Set(
+					this.graphIndex.getNodes().map((n) => n.id),
+				);
+				validIds.delete(file.path);
+				let sessionChanged = this.entityPool.pruneDeletedNodes(validIds);
+				if (this.plugin.settings.customSelectedNodeIds.includes(file.path)) {
+					this.plugin.settings.customSelectedNodeIds =
+						this.plugin.settings.customSelectedNodeIds.filter(
+							(id) => id !== file.path,
+						);
+					sessionChanged = true;
+				}
+				if (sessionChanged) {
+					this.scheduleSaveSessionState();
+				}
+				this.refreshChatViews();
 			}),
 		);
 		this.plugin.registerEvent(
 			app.vault.on('rename', (file, oldPath) => {
 				this.graphIndex.handleFileRename(file, oldPath);
 				void this.eventManager.handleNoteRename(oldPath, file.path);
+				let sessionChanged = this.entityPool.renameNode(
+					oldPath,
+					file.path,
+				);
+				if (this.plugin.settings.customSelectedNodeIds.includes(oldPath)) {
+					this.plugin.settings.customSelectedNodeIds = Array.from(
+						new Set(
+							this.plugin.settings.customSelectedNodeIds.map((id) =>
+								id === oldPath ? file.path : id,
+							),
+						),
+					);
+					sessionChanged = true;
+				}
+				if (sessionChanged) {
+					this.scheduleSaveSessionState();
+				}
+				this.refreshChatViews();
 			}),
 		);
 
@@ -203,10 +270,28 @@ export class LoreEngineApp {
 
 		try {
 			const graphResult = await this.graphIndex.sync(forceFull);
+			const syncedNodes = this.graphIndex.getNodes();
+			const validSyncedIds = new Set(syncedNodes.map((n) => n.id));
+			let stateChanged = this.entityPool.pruneDeletedNodes(validSyncedIds);
+			const filteredCustom =
+				this.plugin.settings.customSelectedNodeIds.filter((id) =>
+					validSyncedIds.has(id),
+				);
+			if (
+				filteredCustom.length !==
+				this.plugin.settings.customSelectedNodeIds.length
+			) {
+				this.plugin.settings.customSelectedNodeIds = filteredCustom;
+				stateChanged = true;
+			}
+			if (stateChanged) {
+				this.scheduleSaveSessionState();
+			}
+
 			const embProvider = createEmbeddingProvider(this.plugin.settings);
 
 			const embResult = await this.vectorIndex.syncEmbeddings({
-				nodes: this.graphIndex.getNodes(),
+				nodes: syncedNodes,
 				provider: embProvider,
 				signal: controller.signal,
 				onProgress: (done, total) => {
@@ -222,6 +307,7 @@ export class LoreEngineApp {
 			});
 
 			this.updateStatusBar(this.graphIndex.getDirtyCount());
+			this.refreshChatViews();
 
 			if (embResult.error) {
 				new Notice(
@@ -292,6 +378,206 @@ export class LoreEngineApp {
 		}).open();
 	}
 
+	getSettings(): PluginSettings {
+		return this.plugin.settings;
+	}
+
+	getDirtyCount(): number {
+		return this.graphIndex.getDirtyCount();
+	}
+
+	getNodes(): ReturnType<GraphIndex['getNodes']> {
+		return this.graphIndex.getNodes();
+	}
+
+	getActivePoolIds(): string[] {
+		return this.entityPool.getActiveIds();
+	}
+
+	getCustomNodeIds(): string[] {
+		return [...this.plugin.settings.customSelectedNodeIds];
+	}
+
+	getSavedChatHistory(): PersistedChatTurn[] {
+		return trimChatHistory(
+			this.plugin.settings.savedChatHistory,
+			this.plugin.settings.historyTurns,
+		);
+	}
+
+	onSettingsChanged(): void {
+		this.entityPool.setMaxSize(this.plugin.settings.entityPoolSize);
+		this.refreshChatViews();
+	}
+
+	private scheduleSaveSessionState(): void {
+		this.plugin.settings.entityPoolSnapshot = this.entityPool.toSnapshot();
+		if (this.persistTimerId !== null) {
+			window.clearTimeout(this.persistTimerId);
+		}
+		this.persistTimerId = window.setTimeout(() => {
+			this.persistTimerId = null;
+			void this.plugin.saveSettings();
+		}, SESSION_PERSIST_DEBOUNCE_MS);
+	}
+
+	removePoolEntity(nodeId: string): void {
+		if (this.entityPool.removeEntity(nodeId)) {
+			this.scheduleSaveSessionState();
+		}
+	}
+
+	removeCustomNode(nodeId: string): void {
+		if (this.plugin.settings.customSelectedNodeIds.includes(nodeId)) {
+			this.plugin.settings.customSelectedNodeIds =
+				this.plugin.settings.customSelectedNodeIds.filter(
+					(id) => id !== nodeId,
+				);
+			this.scheduleSaveSessionState();
+		}
+	}
+
+	clearChatSession(): void {
+		this.entityPool.clear();
+		this.plugin.settings.savedChatHistory = [];
+		this.scheduleSaveSessionState();
+	}
+
+	saveChatHistory(history: PersistedChatTurn[]): void {
+		this.plugin.settings.savedChatHistory = trimChatHistory(
+			history,
+			this.plugin.settings.historyTurns,
+		);
+		this.scheduleSaveSessionState();
+	}
+
+	openCustomContextPicker(): void {
+		new CustomContextModal({
+			app: this.plugin.app,
+			lang: this.plugin.settings.uiLanguage,
+			nodes: this.graphIndex.getNodes(),
+			initialSelectedIds: this.plugin.settings.customSelectedNodeIds,
+			contextWindowTokens: this.plugin.settings.contextWindowTokens,
+			onConfirm: (selectedIds) => {
+				this.plugin.settings.customSelectedNodeIds = selectedIds;
+				this.scheduleSaveSessionState();
+				this.refreshChatViews();
+			},
+		}).open();
+	}
+
+	async activateChatView(): Promise<void> {
+		const workspace = this.plugin.app.workspace;
+		let leaf = workspace.getLeavesOfType(VIEW_TYPE_LORE_CHAT)[0] ?? null;
+
+		if (!leaf) {
+			leaf = workspace.getRightLeaf(false);
+			if (!leaf) {
+				return;
+			}
+			await leaf.setViewState({
+				type: VIEW_TYPE_LORE_CHAT,
+				active: true,
+			});
+		}
+
+		await workspace.revealLeaf(leaf);
+	}
+
+	async toggleChatView(): Promise<void> {
+		const leaves =
+			this.plugin.app.workspace.getLeavesOfType(VIEW_TYPE_LORE_CHAT);
+		if (leaves.length > 0) {
+			for (const leaf of leaves) {
+				leaf.detach();
+			}
+			return;
+		}
+		await this.activateChatView();
+	}
+
+	private refreshChatViews(): void {
+		const leaves =
+			this.plugin.app.workspace.getLeavesOfType(VIEW_TYPE_LORE_CHAT);
+		for (const leaf of leaves) {
+			if (leaf.view instanceof LoreChatView) {
+				leaf.view.refreshUiState();
+			}
+		}
+	}
+
+	private async refreshCustomSelectedNodes(
+		nodes: ReturnType<GraphIndex['getNodes']>,
+		customNodeIds: readonly string[],
+	): Promise<ReturnType<GraphIndex['getNodes']>> {
+		if (customNodeIds.length === 0) {
+			return nodes;
+		}
+		const customSet = new Set(customNodeIds);
+		const app = this.plugin.app;
+		const refreshed = [...nodes];
+
+		for (let i = 0; i < refreshed.length; i++) {
+			const node = refreshed[i]!;
+			if (!customSet.has(node.id)) {
+				continue;
+			}
+			const abstractFile = app.vault.getAbstractFileByPath(node.id);
+			if (!(abstractFile instanceof TFile)) {
+				continue;
+			}
+			const rawContent = await app.vault.cachedRead(abstractFile);
+			const cache = app.metadataCache.getFileCache(abstractFile);
+			const bodyStart = cache?.frontmatterPosition?.end.offset ?? 0;
+			const freshContent = rawContent.slice(bodyStart).trim();
+			refreshed[i] = {
+				...node,
+				content: freshContent,
+				tokenCount: estimateTokens(freshContent),
+			};
+		}
+
+		return refreshed;
+	}
+
+	private async searchAnchorsNonBlocking(params: {
+		query: string;
+		nodes: ReturnType<GraphIndex['getNodes']>;
+		topK: number;
+		signal?: AbortSignal;
+	}): Promise<Awaited<ReturnType<VectorIndex['searchAnchors']>>> {
+		const embProvider = createEmbeddingProvider(this.plugin.settings);
+		const timeoutPromise = new Promise<null>((resolve) => {
+			window.setTimeout(() => resolve(null), VECTOR_FALLBACK_TIMEOUT_MS);
+		});
+
+		try {
+			const race = await Promise.race([
+				this.vectorIndex.searchAnchors({
+					query: params.query,
+					nodes: params.nodes,
+					topK: params.topK,
+					provider: embProvider,
+					signal: params.signal,
+				}),
+				timeoutPromise,
+			]);
+			if (race !== null) {
+				return race;
+			}
+		} catch {
+			// Fall back to pure local BM25 without blocking chat
+		}
+
+		return this.vectorIndex.searchAnchors({
+			query: params.query,
+			nodes: params.nodes,
+			topK: params.topK,
+			provider: null,
+			signal: params.signal,
+		});
+	}
+
 	async assembleContextForQuery(params: {
 		query: string;
 		mode: RetrievalMode;
@@ -299,17 +585,28 @@ export class LoreEngineApp {
 		customNodeIds?: string[];
 		signal?: AbortSignal;
 	}): Promise<AssembledContext> {
-		const nodes = this.graphIndex.getNodes();
+		let nodes = this.graphIndex.getNodes();
 		const edges = this.graphIndex.getEdges();
 		const events = this.eventManager.getEvents();
 
-		const anchorOutput = await this.vectorIndex.searchAnchors({
-			query: params.query,
-			nodes,
-			topK: 25,
-			provider: createEmbeddingProvider(this.plugin.settings),
-			signal: params.signal,
-		});
+		const effectiveCustomIds =
+			params.customNodeIds ?? this.plugin.settings.customSelectedNodeIds;
+		if (effectiveCustomIds.length > 0) {
+			nodes = await this.refreshCustomSelectedNodes(
+				nodes,
+				effectiveCustomIds,
+			);
+		}
+
+		const anchorOutput =
+			params.mode === 'MECHANICS' || params.mode === 'CUSTOM'
+				? { results: [], usedVectors: false }
+				: await this.searchAnchorsNonBlocking({
+					query: params.query,
+					nodes,
+					topK: 25,
+					signal: params.signal,
+				});
 
 		const mechanicsRulesText = await loadMechanicsRulesText(
 			this.plugin.app,
@@ -325,7 +622,7 @@ export class LoreEngineApp {
 			settings: this.plugin.settings,
 			anchorMatches: anchorOutput.results,
 			activePoolIds: params.activePoolIds,
-			customNodeIds: params.customNodeIds,
+			customNodeIds: effectiveCustomIds,
 			mechanicsRulesText,
 		});
 
@@ -337,6 +634,145 @@ export class LoreEngineApp {
 		});
 
 		return result;
+	}
+
+	async sendChatTurn(params: {
+		query: string;
+		mode: RetrievalMode;
+		history: PersistedChatTurn[];
+		signal: AbortSignal;
+		onContextReady: (assembled: AssembledContext) => void;
+		onToken: (token: string) => void;
+	}): Promise<ChatTurnResult> {
+		const settings = this.plugin.settings;
+		const lang = settings.uiLanguage;
+		let nodes = this.graphIndex.getNodes();
+		const edges = this.graphIndex.getEdges();
+		const events = this.eventManager.getEvents();
+
+		this.entityPool.setMaxSize(settings.entityPoolSize);
+
+		// 1. Lexical mention scan first; non-blocking vector fallback only if needed
+		let precomputedAnchorMatches:
+			| Awaited<ReturnType<VectorIndex['searchAnchors']>>['results']
+			| undefined;
+
+		if (params.mode !== 'MECHANICS' && params.mode !== 'CUSTOM') {
+			const lexicalMentions = detectEntityMentionsInText(
+				params.query,
+				nodes,
+			);
+			const anchorOutput = await this.searchAnchorsNonBlocking({
+				query: params.query,
+				nodes,
+				topK: 25,
+				signal: params.signal,
+			});
+			precomputedAnchorMatches = anchorOutput.results;
+
+			const vectorCandidateIds =
+				lexicalMentions.length === 0 && anchorOutput.usedVectors
+					? anchorOutput.results
+						.filter((m) => m.vectorScore >= VECTOR_MENTION_THRESHOLD)
+						.map((m) => m.nodeId)
+					: [];
+
+			this.entityPool.updateFromMessage({
+				message: params.query,
+				nodes,
+				vectorCandidateIds,
+			});
+			this.scheduleSaveSessionState();
+		}
+
+		if (settings.customSelectedNodeIds.length > 0) {
+			nodes = await this.refreshCustomSelectedNodes(
+				nodes,
+				settings.customSelectedNodeIds,
+			);
+		}
+
+		// 2. Assemble context using updated LRU activePoolIds (or fresh CUSTOM selection)
+		const mechanicsRulesText = await loadMechanicsRulesText(
+			this.plugin.app,
+			settings,
+		);
+
+		const assembled = assembleContext({
+			query: params.query,
+			requestedMode: params.mode,
+			nodes,
+			edges,
+			events,
+			settings,
+			anchorMatches: precomputedAnchorMatches,
+			activePoolIds: this.entityPool.getActiveIds(),
+			customNodeIds: settings.customSelectedNodeIds,
+			mechanicsRulesText,
+		});
+
+		this.lastAssembledContext = assembled;
+		await appendRetrievalTraceLog(this.plugin.app, this.pluginDir, {
+			query: params.query,
+			settings,
+			result: assembled,
+		});
+		params.onContextReady(assembled);
+
+		// 3. Build system prompt + trimmed history + stream LLM response
+		const systemPrompt =
+			assembled.trace.resolvedMode === 'MECHANICS'
+				? assembled.contextText || mechanicsRulesText
+				: [getChatLoreSystemPrompt(lang), assembled.contextText]
+					.filter((part) => part.trim().length > 0)
+					.join('\n\n');
+
+		const trimmedHistory = trimChatHistory(
+			params.history,
+			settings.historyTurns,
+		);
+		const llmMessages = [
+			...trimmedHistory,
+			{ role: 'user' as const, content: params.query },
+		];
+
+		const provider = createLlmProvider(settings);
+		const streamResult = await provider.stream({
+			system: systemPrompt,
+			messages: llmMessages,
+			temperature: 0.4,
+			signal: params.signal,
+			onToken: params.onToken,
+		});
+
+		// 4. Calibrate tokenizer across ENTIRE input payload (system + context + history + query)
+		const totalEstimatedInput =
+			estimateTokens(systemPrompt, settings.modelName) +
+			llmMessages.reduce(
+				(sum, msg) =>
+					sum + estimateTokens(msg.content, settings.modelName),
+				0,
+			);
+		const totalEstimatedOutput = estimateTokens(
+			streamResult.text,
+			settings.modelName,
+		);
+
+		if (streamResult.usage?.input !== undefined) {
+			calibrateTokenizer(
+				streamResult.usage.input,
+				totalEstimatedInput,
+				settings.modelName,
+			);
+		}
+
+		return {
+			assembled,
+			assistantText: streamResult.text,
+			usage: streamResult.usage,
+			estimatedInputTokens: totalEstimatedInput,
+			estimatedOutputTokens: totalEstimatedOutput,
+		};
 	}
 
 	openContextInspectorModal(): void {
@@ -426,14 +862,14 @@ export class LoreEngineApp {
 						file,
 						shouldTouchFrontmatter
 							? {
-									type: patch.type,
-									status: hasFmStatus
-										? patch.status
-										: undefined,
-									status_note: hasFmStatus
-										? patch.statusNote
-										: undefined,
-								}
+								type: patch.type,
+								status: hasFmStatus
+									? patch.status
+									: undefined,
+								status_note: hasFmStatus
+									? patch.statusNote
+									: undefined,
+							}
 							: undefined,
 					);
 
@@ -461,9 +897,11 @@ export class LoreEngineApp {
 		}).open();
 	}
 
-	private async ensureCloudConsentIfNeeded(): Promise<boolean> {
+	async ensureCloudConsentIfNeeded(
+		provider: LlmProviderId = this.plugin.settings.llmProvider,
+	): Promise<boolean> {
 		const settings = this.plugin.settings;
-		if (settings.llmProvider === 'ollama' || settings.cloudConsentGiven) {
+		if (provider === 'ollama' || settings.cloudConsentGiven) {
 			return true;
 		}
 
@@ -471,7 +909,7 @@ export class LoreEngineApp {
 			new CloudConsentModal(
 				this.plugin.app,
 				settings.uiLanguage,
-				settings.llmProvider,
+				PROVIDER_LABELS[provider] ?? provider,
 				(accepted) => {
 					resolve(accepted);
 				},
@@ -480,6 +918,7 @@ export class LoreEngineApp {
 			if (accepted) {
 				this.plugin.settings.cloudConsentGiven = true;
 				await this.plugin.saveSettings();
+				this.refreshChatViews();
 			}
 			return accepted;
 		});
@@ -631,6 +1070,13 @@ export class LoreEngineApp {
 	}
 
 	dispose(): void {
+		if (this.persistTimerId !== null) {
+			window.clearTimeout(this.persistTimerId);
+			this.persistTimerId = null;
+			this.plugin.settings.entityPoolSnapshot =
+				this.entityPool.toSnapshot();
+			void this.plugin.saveSettings();
+		}
 		for (const controller of this.activeAbortControllers) {
 			controller.abort();
 		}

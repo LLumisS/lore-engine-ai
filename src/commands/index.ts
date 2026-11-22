@@ -98,4 +98,20 @@ export function registerCommands(
 			loreApp.openContextInspectorModal();
 		},
 	});
+
+	plugin.addCommand({
+		id: 'inspect-context',
+		name: t(lang, 'commandInspectContextName'),
+		callback: () => {
+			loreApp.openContextInspectorModal();
+		},
+	});
+
+	plugin.addCommand({
+		id: 'open-chat',
+		name: t(lang, 'commandOpenChatName'),
+		callback: () => {
+			void loreApp.activateChatView();
+		},
+	});
 }
