@@ -25,3 +25,7 @@ data.json
 MASTER_PROMPT.md 
 
 events.json
+
+docs
+eval
+.env
