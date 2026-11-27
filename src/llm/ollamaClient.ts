@@ -18,6 +18,7 @@ export interface OllamaClientConfig {
 	baseUrl: string;
 	modelName: string;
 	embeddingModel: string;
+	contextWindowTokens?: number;
 }
 
 function normalizeOllamaBaseUrl(url: string): string {
@@ -47,11 +48,26 @@ export class OllamaClient implements ILlmProvider, IEmbeddingProvider {
 	readonly modelName: string;
 	readonly modelId: string;
 	private readonly baseUrl: string;
+	private readonly numCtx?: number;
 
 	constructor(config: OllamaClientConfig) {
 		this.baseUrl = normalizeOllamaBaseUrl(config.baseUrl);
 		this.modelName = config.modelName;
 		this.modelId = config.embeddingModel;
+		if (
+			typeof config.contextWindowTokens === 'number' &&
+			Number.isFinite(config.contextWindowTokens) &&
+			config.contextWindowTokens > 0
+		) {
+			this.numCtx = Math.floor(config.contextWindowTokens);
+		}
+	}
+
+	private buildOptions(temperature: number): Record<string, number> {
+		return {
+			temperature,
+			...(this.numCtx !== undefined ? { num_ctx: this.numCtx } : {}),
+		};
 	}
 
 	async stream(req: LlmStreamRequest): Promise<LlmStreamResult> {
@@ -70,9 +86,7 @@ export class OllamaClient implements ILlmProvider, IEmbeddingProvider {
 			model: this.modelName,
 			messages,
 			stream: true,
-			options: {
-				temperature: req.temperature ?? 0.3,
-			},
+			options: this.buildOptions(req.temperature ?? 0.3),
 		});
 
 		const consumePayload = (payload: unknown): void => {
@@ -142,9 +156,7 @@ export class OllamaClient implements ILlmProvider, IEmbeddingProvider {
 			model: this.modelName,
 			messages,
 			stream: false,
-			options: {
-				temperature: req.temperature ?? 0.2,
-			},
+			options: this.buildOptions(req.temperature ?? 0.2),
 		};
 		if (req.jsonMode) {
 			payload.format = 'json';

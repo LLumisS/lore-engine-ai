@@ -99,7 +99,7 @@ export const ru: TranslationDictionary = {
 		'Эмбеддинги готовы: размерность вектора {dim} ({ms} мс).',
 	pingEmbeddingUnsupported:
 		'Выбранный провайдер эмбеддингов не поддерживает векторизацию.',
-	pingStatusDone: 'Завершено. Токены (вход/вихід): {input} / {output}',
+	pingStatusDone: 'Завершено. Токены (вход/выход): {input} / {output}',
 	pingStatusAborted: 'Генерация остановлена пользователем.',
 	settingsHeadingLlm: 'Настройки LLM и эмбеддингов',
 	settingsHeadingPrivacy: 'Приватность и облачные провайдеры',

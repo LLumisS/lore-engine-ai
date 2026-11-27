@@ -32,7 +32,10 @@ import { isPathInSessionFolder } from './engine/vaultParser';
 import { VectorIndex } from './engine/vectorIndex';
 import { formatMessage, t } from './i18n';
 import { createEmbeddingProvider, createLlmProvider } from './llm/llmProvider';
-import { getChatLoreSystemPrompt } from './llm/prompts';
+import {
+	formatUserMessageWithContext,
+	getChatLoreSystemPrompt,
+} from './llm/prompts';
 import type {
 	AssembledContext,
 	LlmProviderId,
@@ -719,21 +722,26 @@ export class LoreEngineApp implements LoreChatViewHost {
 		});
 		params.onContextReady(assembled);
 
-		// 3. Build system prompt + trimmed history + stream LLM response
-		const systemPrompt =
-			assembled.trace.resolvedMode === 'MECHANICS'
-				? assembled.contextText || mechanicsRulesText
-				: [getChatLoreSystemPrompt(lang), assembled.contextText]
-					.filter((part) => part.trim().length > 0)
-					.join('\n\n');
+		// 3. Build concise system prompt + context-wrapped user turn + stream LLM response
+		const isMechanics = assembled.trace.resolvedMode === 'MECHANICS';
+		const systemPrompt = isMechanics
+			? assembled.contextText || mechanicsRulesText
+			: getChatLoreSystemPrompt(lang);
 
 		const trimmedHistory = trimChatHistory(
 			params.history,
 			settings.historyTurns,
 		);
+		const lastUserContent = isMechanics
+			? params.query
+			: formatUserMessageWithContext(
+					params.query,
+					assembled.contextText,
+					lang,
+				);
 		const llmMessages = [
 			...trimmedHistory,
-			{ role: 'user' as const, content: params.query },
+			{ role: 'user' as const, content: lastUserContent },
 		];
 
 		const provider = createLlmProvider(settings);

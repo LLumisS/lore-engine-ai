@@ -4,7 +4,7 @@ import {
 	createEmbeddingProvider,
 	createLlmProvider,
 } from '../llm/llmProvider';
-import { PING_SYSTEM_PROMPT } from '../llm/prompts';
+import { getPingSystemPrompt } from '../llm/prompts';
 import { formatLlmError, isAbortError } from '../llm/streaming';
 import type { LlmProviderId, PluginSettings, UiLanguage } from '../types';
 
@@ -267,7 +267,7 @@ export class PingLlmModal extends Modal {
 			const prompt =
 				this.promptValue.trim() || t(lang, 'pingDefaultPrompt');
 			const result = await provider.stream({
-				system: PING_SYSTEM_PROMPT,
+				system: getPingSystemPrompt(lang),
 				messages: [{ role: 'user', content: prompt }],
 				temperature: 0.2,
 				signal: controller.signal,

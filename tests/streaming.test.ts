@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { OllamaClient } from '../src/llm/ollamaClient';
 import {
 	CHAT_LORE_SYSTEM_PROMPT,
+	formatUserMessageWithContext,
 	INTENT_CLASSIFICATION_SYSTEM_PROMPT,
 	MECHANICS_SYSTEM_PROMPT_DND5E,
 	PING_SYSTEM_PROMPT,
@@ -283,6 +285,103 @@ describe('AbortSignal & error handling', () => {
 			INTENT_CLASSIFICATION_SYSTEM_PROMPT,
 		]) {
 			expect(prompt.trim().length).toBeGreaterThan(20);
+		}
+	});
+
+	it('wraps campaign context before user query when context is non-empty', () => {
+		expect(formatUserMessageWithContext('Хто такий Келд?', '   ', 'uk')).toBe(
+			'Хто такий Келд?',
+		);
+
+		for (const lang of ['uk', 'ru', 'en'] as const) {
+			const formatted = formatUserMessageWithContext(
+				'Склади короткий опис сцени',
+				'[БАЗОВИЙ ЛОР]\nБарон Келд...',
+				lang,
+			);
+			const ctxIdx = formatted.indexOf('<campaign_context>');
+			const queryIdx = formatted.indexOf('<user_query>');
+			expect(ctxIdx).toBe(0);
+			expect(queryIdx).toBeGreaterThan(ctxIdx);
+			expect(formatted).toContain('</campaign_context>');
+			expect(formatted).toContain(
+				'<user_query>\nСклади короткий опис сцени\n</user_query>',
+			);
+		}
+	});
+
+	it('forwards options.num_ctx to Ollama /api/chat when contextWindowTokens is set', async () => {
+		const capturedBodies: Array<Record<string, unknown>> = [];
+
+		vi.stubGlobal(
+			'fetch',
+			(_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+				if (typeof init?.body === 'string') {
+					capturedBodies.push(
+						JSON.parse(init.body) as Record<string, unknown>,
+					);
+				}
+				const ndjsonStream = new ReadableStream<Uint8Array>({
+					start(controller) {
+						controller.enqueue(
+							encodeUtf8(
+								JSON.stringify({
+									message: { content: 'OK' },
+									done: true,
+									prompt_eval_count: 10,
+									eval_count: 2,
+								}) + '\n',
+							),
+						);
+						controller.close();
+					},
+				});
+				return Promise.resolve(
+					new Response(ndjsonStream, {
+						status: 200,
+						headers: { 'Content-Type': 'application/x-ndjson' },
+					}),
+				);
+			},
+		);
+
+		try {
+			const withCtx = new OllamaClient({
+				baseUrl: 'http://localhost:11434',
+				modelName: 'qwen3.5:9b',
+				embeddingModel: 'bge-m3',
+				contextWindowTokens: 32768,
+			});
+			await withCtx.stream({
+				system: 'Rules',
+				messages: [{ role: 'user', content: 'Hi' }],
+				signal: new AbortController().signal,
+				onToken: () => undefined,
+			});
+
+			const withoutCtx = new OllamaClient({
+				baseUrl: 'http://localhost:11434',
+				modelName: 'qwen3.5:9b',
+				embeddingModel: 'bge-m3',
+			});
+			await withoutCtx.stream({
+				system: 'Rules',
+				messages: [{ role: 'user', content: 'Hi' }],
+				signal: new AbortController().signal,
+				onToken: () => undefined,
+			});
+
+			expect(capturedBodies).toHaveLength(2);
+			const optsWithCtx = capturedBodies[0]?.options as
+				| Record<string, unknown>
+				| undefined;
+			const optsWithoutCtx = capturedBodies[1]?.options as
+				| Record<string, unknown>
+				| undefined;
+			expect(optsWithCtx?.num_ctx).toBe(32768);
+			expect(optsWithoutCtx?.num_ctx).toBeUndefined();
+		} finally {
+			vi.unstubAllGlobals();
 		}
 	});
 });

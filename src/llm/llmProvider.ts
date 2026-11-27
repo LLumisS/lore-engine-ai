@@ -142,6 +142,7 @@ function buildRawLlmProvider(settings: PluginSettings): ILlmProvider {
 				baseUrl: settings.ollamaUrl,
 				modelName: settings.modelName,
 				embeddingModel: settings.embeddingModel,
+				contextWindowTokens: settings.contextWindowTokens,
 			});
 		case 'openai':
 			return new OpenAiProvider({
