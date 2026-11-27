@@ -5,6 +5,10 @@ import {
 	searchBm25,
 	type HybridAnchorMatch,
 } from '../core/bm25';
+import {
+	scoreTypePrototypesFromVector,
+	TYPE_PROTOTYPE_DESCRIPTIONS,
+} from '../core/intentRouter';
 import type { IEmbeddingProvider } from '../llm/llmProvider';
 import { isAbortError } from '../llm/streaming';
 import type { EntityType, GraphNode } from '../types';
@@ -24,6 +28,7 @@ export interface EmbeddingSyncResult {
 export interface AnchorSearchOutput {
 	results: HybridAnchorMatch[];
 	usedVectors: boolean;
+	inferredTypeWeights?: Partial<Record<EntityType, number>>;
 	fallbackReason?: string;
 }
 
@@ -67,6 +72,8 @@ export class VectorIndex {
 	private readonly storage: GraphStorage;
 	private modelId = '';
 	private vectors = new Map<string, CachedNodeVector>();
+	private typePrototypeModelId = '';
+	private typePrototypeVectors = new Map<EntityType, Float32Array>();
 
 	constructor(storage: GraphStorage) {
 		this.storage = storage;
@@ -222,6 +229,42 @@ export class VectorIndex {
 		}
 	}
 
+	private async ensureTypePrototypeVectors(
+		provider: IEmbeddingProvider,
+		fullModelId: string,
+		signal?: AbortSignal,
+	): Promise<ReadonlyMap<EntityType, Float32Array>> {
+		if (
+			this.typePrototypeModelId === fullModelId &&
+			this.typePrototypeVectors.size > 0
+		) {
+			return this.typePrototypeVectors;
+		}
+		try {
+			const embedded = await provider.embed(
+				TYPE_PROTOTYPE_DESCRIPTIONS.map((item) => item.text),
+				signal,
+			);
+			const nextMap = new Map<EntityType, Float32Array>();
+			for (let i = 0; i < TYPE_PROTOTYPE_DESCRIPTIONS.length; i++) {
+				const raw = embedded[i];
+				if (raw && raw.length > 0) {
+					nextMap.set(
+						TYPE_PROTOTYPE_DESCRIPTIONS[i]!.type,
+						new Float32Array(raw),
+					);
+				}
+			}
+			if (nextMap.size > 0) {
+				this.typePrototypeModelId = fullModelId;
+				this.typePrototypeVectors = nextMap;
+			}
+		} catch {
+			// Prototype inference is optional; never degrade anchor retrieval if it fails
+		}
+		return this.typePrototypeVectors;
+	}
+
 	/**
 	 * Performs hybrid anchor search (BM25 + vector cosine similarity),
 	 * degrading gracefully to BM25-only if embeddings are missing or fail.
@@ -277,6 +320,15 @@ export class VectorIndex {
 			}
 
 			const queryVec = new Float32Array(rawQueryVec);
+			const protoVectors = await this.ensureTypePrototypeVectors(
+				params.provider,
+				fullModelId,
+				params.signal,
+			);
+			const inferredTypeWeights = scoreTypePrototypesFromVector(
+				queryVec,
+				protoVectors,
+			);
 			const vectorScores: Array<{ nodeId: string; score: number }> = [];
 
 			for (const node of eligibleNodes) {
@@ -296,6 +348,7 @@ export class VectorIndex {
 			return {
 				results: fuseHybridRankings(lexical, vectorScores, topK),
 				usedVectors: true,
+				inferredTypeWeights,
 			};
 		} catch (error) {
 			return {

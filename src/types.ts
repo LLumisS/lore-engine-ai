@@ -190,6 +190,7 @@ export interface TracedCandidate {
 export interface IntentClassification {
 	mode: Exclude<RetrievalMode, 'AUTO'>;
 	preferredTypes: EntityType[];
+	typeWeights?: Partial<Record<EntityType, number>>;
 	confidence: number;
 	matchedKeywords: string[];
 }

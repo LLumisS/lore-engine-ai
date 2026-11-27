@@ -624,6 +624,7 @@ export class LoreEngineApp implements LoreChatViewHost {
 			events,
 			settings: this.plugin.settings,
 			anchorMatches: anchorOutput.results,
+			vectorTypeWeights: anchorOutput.inferredTypeWeights,
 			activePoolIds: params.activePoolIds,
 			customNodeIds: effectiveCustomIds,
 			mechanicsRulesText,
@@ -659,6 +660,9 @@ export class LoreEngineApp implements LoreChatViewHost {
 		let precomputedAnchorMatches:
 			| Awaited<ReturnType<VectorIndex['searchAnchors']>>['results']
 			| undefined;
+		let precomputedTypeWeights:
+			| Awaited<ReturnType<VectorIndex['searchAnchors']>>['inferredTypeWeights']
+			| undefined;
 
 		if (params.mode !== 'MECHANICS' && params.mode !== 'CUSTOM') {
 			const lexicalMentions = detectEntityMentionsInText(
@@ -672,6 +676,7 @@ export class LoreEngineApp implements LoreChatViewHost {
 				signal: params.signal,
 			});
 			precomputedAnchorMatches = anchorOutput.results;
+			precomputedTypeWeights = anchorOutput.inferredTypeWeights;
 
 			const vectorCandidateIds =
 				lexicalMentions.length === 0 && anchorOutput.usedVectors
@@ -709,6 +714,7 @@ export class LoreEngineApp implements LoreChatViewHost {
 			events,
 			settings,
 			anchorMatches: precomputedAnchorMatches,
+			vectorTypeWeights: precomputedTypeWeights,
 			activePoolIds: this.entityPool.getActiveIds(),
 			customNodeIds: settings.customSelectedNodeIds,
 			mechanicsRulesText,

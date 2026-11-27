@@ -12,11 +12,14 @@ import { detectEntityMentionsInText } from '../src/core/entityMatcher';
 import {
 	classifyIntent,
 	classifyIntentWithLlmFallback,
+	mergeTypeWeights,
+	scoreTypePrototypesFromVector,
 } from '../src/core/intentRouter';
 import {
 	computeDampedDegree,
 	computeNodeRecency,
 	computeTypeBoost,
+	scoreCandidate,
 } from '../src/core/scoring';
 import { DEFAULT_SETTINGS, deepMergeSettings } from '../src/settings';
 import type {
@@ -125,6 +128,60 @@ describe('intentRouter & entity mention detection', () => {
 		expect(ambiguousRes.mode).toBe('PLOT_DEEP');
 		expect(ambiguousRes.matchedKeywords).toContain('llm_fallback');
 	});
+
+	it('avoids substring false positives and prioritizes target types over mentioned entity types', () => {
+		const falseSubstrings = classifyIntent(
+			'Где міститься дорогой портрет про телепорт?',
+			fixture.nodes,
+		);
+		expect(falseSubstrings.preferredTypes).not.toContain('LOCATION');
+
+		const shopNode: GraphNode = {
+			...fixture.nodes[0]!,
+			id: "World/Locations/Магазин 'Лисы'.md",
+			title: "Магазин 'Лисы'",
+			aliases: [],
+			type: 'LOCATION',
+		};
+		const shopQuery = classifyIntent(
+			'С Магазином Лисы все в порядке? Ассортимент чем может похвастаться?',
+			[...fixture.nodes, shopNode],
+		);
+		expect(shopQuery.preferredTypes[0]).toBe('ITEM');
+		expect(shopQuery.typeWeights?.ITEM ?? 0).toBeGreaterThan(
+			shopQuery.typeWeights?.LOCATION ?? 0,
+		);
+	});
+
+	it('scores zero-shot type prototypes with contrast gating and merges rule/vector weights', () => {
+		const queryVec = new Float32Array([1, 0, 0]);
+		const flatProtos = new Map<GraphNode['type'], Float32Array>([
+			['NPC', new Float32Array([0.5, 0.866, 0])],
+			['LOCATION', new Float32Array([0.51, 0.86, 0])],
+			['ITEM', new Float32Array([0.505, 0.863, 0])],
+		]);
+		expect(scoreTypePrototypesFromVector(queryVec, flatProtos)).toEqual({});
+
+		const nearTieProtos = new Map<GraphNode['type'], Float32Array>([
+			['NPC', new Float32Array([0.71, 0.704, 0])],
+			['QUEST', new Float32Array([0.7, 0.714, 0])],
+			['LOCATION', new Float32Array([0.2, 0.98, 0])],
+		]);
+		expect(scoreTypePrototypesFromVector(queryVec, nearTieProtos)).toEqual({});
+
+		const focusedProtos = new Map<GraphNode['type'], Float32Array>([
+			['ITEM', new Float32Array([0.92, 0.39, 0])],
+			['NPC', new Float32Array([0.45, 0.89, 0])],
+			['LOCATION', new Float32Array([0.2, 0.98, 0])],
+		]);
+		const scored = scoreTypePrototypesFromVector(queryVec, focusedProtos);
+		expect(scored.ITEM).toBe(1);
+		expect(scored.LOCATION).toBeUndefined();
+
+		const blended = mergeTypeWeights({ LOCATION: 0.4, NPC: 0.5 }, scored);
+		expect(blended.ITEM).toBeGreaterThan(blended.NPC ?? 0);
+		expect(blended.LOCATION).toBeLessThan(blended.ITEM ?? 0);
+	});
 });
 
 describe('BM25 min-max normalization, sections & scoring', () => {
@@ -191,6 +248,39 @@ describe('BM25 min-max normalization, sections & scoring', () => {
 		];
 		expect(computeNodeRecency(baronNode.id, fixture.events, 2)).toBe(1);
 		expect(computeNodeRecency(baronNode.id, unverifiedOnly, 2)).toBe(0);
+
+		const distantItem: GraphNode = {
+			...baronNode,
+			id: 'World/Items/Random Mug.md',
+			title: 'Звичайний кухоль',
+			type: 'ITEM',
+		};
+		const boostedNear = scoreCandidate({
+			node: distantItem,
+			semanticScore: 0.8,
+			hopDistance: 1,
+			preferredTypes: ['ITEM'],
+			typeWeights: { ITEM: 1 },
+			maxTotalDegree: 10,
+			maxSessionId: 2,
+			verifiedEvents: [],
+			weights: DEFAULT_SETTINGS.scoringWeights,
+			disableTypePriority: false,
+		});
+		const boostedFar = scoreCandidate({
+			node: distantItem,
+			semanticScore: 0,
+			hopDistance: 3,
+			preferredTypes: ['ITEM'],
+			typeWeights: { ITEM: 1 },
+			maxTotalDegree: 10,
+			maxSessionId: 2,
+			verifiedEvents: [],
+			weights: DEFAULT_SETTINGS.scoringWeights,
+			disableTypePriority: false,
+		});
+		expect(boostedNear.typeBoost).toBeGreaterThan(boostedFar.typeBoost);
+		expect(boostedFar.typeBoost).toBeLessThan(0.4);
 	});
 });
 

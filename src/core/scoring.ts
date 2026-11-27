@@ -89,15 +89,22 @@ export function computeProximityScore(hopDistance: number): number {
 }
 
 /**
- * Priority boost when `nodeType` aligns with query `preferredTypes`.
+ * Priority boost when `nodeType` aligns with query `typeWeights` or `preferredTypes`.
  * Returns `0` when `disableTypePriority` ablation flag is enabled.
  */
 export function computeTypeBoost(
 	nodeType: EntityType,
 	preferredTypes: readonly EntityType[],
 	disableTypePriority: boolean,
+	typeWeights?: Partial<Record<EntityType, number>>,
 ): number {
-	if (disableTypePriority || preferredTypes.length === 0) {
+	if (disableTypePriority) {
+		return 0;
+	}
+	if (typeWeights && Object.keys(typeWeights).length > 0) {
+		return round6(clamp01(typeWeights[nodeType] ?? 0));
+	}
+	if (preferredTypes.length === 0) {
 		return 0;
 	}
 	if (preferredTypes[0] === nodeType) {
@@ -117,6 +124,7 @@ export function scoreCandidate(params: {
 	semanticScore: number;
 	hopDistance: number;
 	preferredTypes: readonly EntityType[];
+	typeWeights?: Partial<Record<EntityType, number>>;
 	maxTotalDegree: number;
 	maxSessionId: number;
 	verifiedEvents: SessionEvent[];
@@ -125,11 +133,14 @@ export function scoreCandidate(params: {
 }): CandidateScoreBreakdown {
 	const semantic = round6(clamp01(params.semanticScore));
 	const proximity = computeProximityScore(params.hopDistance);
-	const typeBoost = computeTypeBoost(
+	const rawTypeBoost = computeTypeBoost(
 		params.node.type,
 		params.preferredTypes,
 		params.disableTypePriority,
+		params.typeWeights,
 	);
+	const relevanceGate = 0.25 + 0.75 * Math.max(semantic, proximity);
+	const typeBoost = round6(clamp01(rawTypeBoost * relevanceGate));
 	const degree = computeDampedDegree(params.node, params.maxTotalDegree);
 	const recency = computeNodeRecency(
 		params.node.id,

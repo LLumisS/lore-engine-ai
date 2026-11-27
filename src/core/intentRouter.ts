@@ -4,6 +4,7 @@ import type {
 	IntentClassification,
 	RetrievalMode,
 } from '../types';
+import { cosineSimilarity } from './bm25';
 import { detectEntityMentionsInText } from './entityMatcher';
 import { normalizeText } from './statusRules';
 
@@ -127,7 +128,7 @@ export const INTENT_TYPE_HINTS: readonly IntentTypeHintRule[] = [
 		stems: [
 			'політик',
 			'политик',
-			'влада',
+			'влад',
 			'власт',
 			'переворот',
 			'заколот',
@@ -139,12 +140,18 @@ export const INTENT_TYPE_HINTS: readonly IntentTypeHintRule[] = [
 			'війн',
 			'войн',
 			'союз',
-			'змoв',
+			'змов',
 			'заговор',
+			'уряд',
+			'орден',
+			'рада',
+			'совет',
 			'politic',
 			'faction',
 			'guild',
 			'war',
+			'council',
+			'order',
 		],
 		types: ['FACTION', 'NPC'],
 	},
@@ -154,44 +161,81 @@ export const INTENT_TYPE_HINTS: readonly IntentTypeHintRule[] = [
 			'подорож',
 			'путешеств',
 			'маршрут',
-			'дорог',
-			'міст',
-			'город',
+			'шлях',
+			'локац',
+			'місце',
+			'место',
+			'підземел',
+			'подземел',
 			'вежа',
 			'башн',
 			'таверн',
 			'цитадел',
-			'локац',
-			'порт',
+			'фортец',
+			'крепост',
+			'замок',
+			'замк',
+			'храм',
+			'село',
+			'деревн',
+			'крамниц',
+			'магазин',
+			'лавк',
 			'північ',
 			'север',
 			'travel',
 			'location',
 			'city',
+			'town',
 			'tower',
+			'tavern',
+			'castle',
+			'shop',
 		],
 		types: ['LOCATION', 'QUEST'],
 	},
 	{
 		id: 'items_and_relics',
 		stems: [
+			'асортимент',
+			'ассортимент',
+			'товар',
+			'крам',
+			'предмет',
 			'артефакт',
+			'релікв',
+			'реликв',
 			'збро',
 			'оружи',
 			'меч',
 			'клинок',
-			'печатк',
-			'печат',
-			'релікв',
-			'реликв',
-			'предмет',
+			'зілл',
+			'зель',
+			'обладун',
+			'доспех',
+			'спорядж',
+			'снаряж',
+			'скарб',
+			'сокровищ',
+			'цін',
+			'цен',
+			'купит',
+			'прода',
+			'кошту',
+			'стоит',
+			'лут',
 			'artifact',
 			'weapon',
 			'sword',
 			'item',
 			'relic',
+			'potion',
+			'armor',
+			'inventory',
+			'price',
+			'loot',
 		],
-		types: ['ITEM', 'LORE'],
+		types: ['ITEM', 'NPC'],
 	},
 	{
 		id: 'monsters_and_creatures',
@@ -201,14 +245,27 @@ export const INTENT_TYPE_HINTS: readonly IntentTypeHintRule[] = [
 			'бестиар',
 			'чудовиськ',
 			'чудовищ',
+			'істот',
+			'существ',
+			'бос',
+			'босс',
 			'дракон',
 			'гоблін',
 			'гоблин',
+			'нежит',
+			'звір',
+			'звер',
+			'слабк',
+			'слабост',
+			'уразлив',
+			'уязвим',
 			'monster',
 			'beast',
 			'creature',
 			'dragon',
 			'undead',
+			'boss',
+			'weakness',
 		],
 		types: ['MONSTER', 'LORE'],
 	},
@@ -220,17 +277,28 @@ export const INTENT_TYPE_HINTS: readonly IntentTypeHintRule[] = [
 			'характер',
 			'мотивац',
 			'персонаж',
-			'барон',
-			'капітан',
-			'капитан',
-			'некромант',
-			'архіваріус',
-			'архивариус',
+			'торгов',
+			'продав',
 			'ковал',
 			'кузнец',
+			'союзник',
+			'ворог',
+			'враг',
+			'ставлен',
+			'отношен',
+			'довір',
+			'довери',
+			'настро',
+			'особист',
+			'личност',
+			'жив',
+			'мертв',
 			'character',
 			'npc',
 			'motive',
+			'merchant',
+			'ally',
+			'relationship',
 		],
 		types: ['NPC', 'FACTION'],
 	},
@@ -248,9 +316,16 @@ export const INTENT_TYPE_HINTS: readonly IntentTypeHintRule[] = [
 			'осад',
 			'експедиц',
 			'экспедиц',
+			'нагород',
+			'наград',
+			'контракт',
+			'доручен',
+			'поручен',
 			'quest',
 			'mission',
 			'siege',
+			'reward',
+			'contract',
 		],
 		types: ['QUEST', 'NPC', 'LOCATION'],
 	},
@@ -267,12 +342,54 @@ export const INTENT_TYPE_HINTS: readonly IntentTypeHintRule[] = [
 			'магі',
 			'маги',
 			'древн',
+			'пророцтв',
+			'пророчеств',
+			'культ',
+			'божеств',
+			'переказ',
 			'lore',
 			'myth',
 			'legend',
 			'history',
+			'prophecy',
+			'ritual',
+			'magic',
 		],
 		types: ['LORE', 'ITEM'],
+	},
+];
+
+export const TYPE_PROTOTYPE_DESCRIPTIONS: ReadonlyArray<{
+	type: EntityType;
+	text: string;
+}> = [
+	{
+		type: 'NPC',
+		text: 'Персонажі, НІП, NPC, торговці, продавці, союзники, вороги, мотиви, характер, відносини, біографія, живий чи мертвий. Characters, merchants, allies, motives, relationships.',
+	},
+	{
+		type: 'LOCATION',
+		text: 'Локації, місця, міста, села, таверни, фортеці, замки, підземелля, маршрути, архітектура, атмосфера. Locations, cities, dungeons, shops, taverns, travel routes.',
+	},
+	{
+		type: 'FACTION',
+		text: 'Фракції, гільдії, ордени, культи, політичні сили, інтриги, влада, союзи, ворожнеча. Factions, guilds, organizations, politics, power struggles.',
+	},
+	{
+		type: 'QUEST',
+		text: 'Квести, завдання, контракти, місії, цілі, розслідування, нагорода, прогрес виконання. Quests, missions, objectives, contracts, rewards.',
+	},
+	{
+		type: 'ITEM',
+		text: 'Предмети, товари, асортимент крамниці, лут, артефакти, зброя, зілля, спорядження, ціни, магічні реліквії. Items, shop inventory, assortment, goods, weapons, potions, relics.',
+	},
+	{
+		type: 'MONSTER',
+		text: 'Монстри, вороги, істоти, бестіарій, боси, вразливості, тактика бою, атаки. Monsters, creatures, bestiary, bosses, weaknesses, combat.',
+	},
+	{
+		type: 'LORE',
+		text: 'Лор, історія світу, міфи, легенди, пророцтва, релігія, божества, ритуали, закони магії. World lore, history, myths, prophecies, rituals, magic.',
 	},
 ];
 
@@ -283,48 +400,54 @@ function tokenizeWords(normalized: string): string[] {
 		.filter((token) => token.length > 0);
 }
 
-function collectPreferredTypes(
-	normalizedQuery: string,
-	words: string[],
-	mentionedNodeIds: string[],
-	nodes: GraphNode[],
+function matchesStemBoundary(words: readonly string[], stem: string): boolean {
+	if (stem.length >= 4) {
+		return words.some((w) => w.startsWith(stem));
+	}
+	return words.some((w) => w === stem);
+}
+
+function addTypeWeight(
+	map: Map<EntityType, number>,
+	entityType: EntityType,
+	weight: number,
+): void {
+	if (
+		entityType === 'SESSION_LOG' ||
+		entityType === 'META' ||
+		entityType === 'UNTYPED'
+	) {
+		return;
+	}
+	map.set(entityType, (map.get(entityType) ?? 0) + weight);
+}
+
+function normalizeWeightRecord(
+	entries: Iterable<[EntityType, number]>,
+	minOutput = 0,
+): Partial<Record<EntityType, number>> {
+	const list = Array.from(entries).filter(([, w]) => w > 0);
+	if (list.length === 0) {
+		return {};
+	}
+	const maxVal = Math.max(...list.map(([, w]) => w));
+	const divisor = Math.max(maxVal, 1);
+	const out: Partial<Record<EntityType, number>> = {};
+	for (const [entityType, raw] of list) {
+		const norm = Number(Math.min(1, Math.max(0, raw / divisor)).toFixed(4));
+		if (norm >= minOutput) {
+			out[entityType] = norm;
+		}
+	}
+	return out;
+}
+
+export function sortTypesByWeight(
+	typeWeights: Partial<Record<EntityType, number>>,
+	minWeight = 0.25,
 ): EntityType[] {
-	const typeCounts = new Map<EntityType, number>();
-	const addType = (entityType: EntityType, weight: number): void => {
-		if (
-			entityType === 'SESSION_LOG' ||
-			entityType === 'META' ||
-			entityType === 'UNTYPED'
-		) {
-			return;
-		}
-		typeCounts.set(entityType, (typeCounts.get(entityType) ?? 0) + weight);
-	};
-
-	for (const rule of INTENT_TYPE_HINTS) {
-		const matched = rule.stems.some(
-			(stem) =>
-				normalizedQuery.includes(stem) ||
-				words.some((w) => w.startsWith(stem)),
-		);
-		if (matched) {
-			rule.types.forEach((entityType, idx) => {
-				addType(entityType, idx === 0 ? 2 : 1);
-			});
-		}
-	}
-
-	if (mentionedNodeIds.length > 0) {
-		const byId = new Map(nodes.map((node) => [node.id, node]));
-		for (const nodeId of mentionedNodeIds) {
-			const node = byId.get(nodeId);
-			if (node) {
-				addType(node.type, 2);
-			}
-		}
-	}
-
-	return Array.from(typeCounts.entries())
+	return (Object.entries(typeWeights) as Array<[EntityType, number]>)
+		.filter(([, weight]) => typeof weight === 'number' && weight >= minWeight)
 		.sort((a, b) => {
 			if (b[1] !== a[1]) {
 				return b[1] - a[1];
@@ -332,6 +455,200 @@ function collectPreferredTypes(
 			return a[0].localeCompare(b[0]);
 		})
 		.map(([entityType]) => entityType);
+}
+
+/**
+ * Zero-shot vector classification of query focus against cached entity-type
+ * prototype embeddings. Returns `{}` when similarities are flat/unfocused.
+ */
+export function scoreTypePrototypesFromVector(
+	queryVector: Float32Array,
+	prototypeVectors: ReadonlyMap<EntityType, Float32Array>,
+): Partial<Record<EntityType, number>> {
+	if (queryVector.length === 0 || prototypeVectors.size === 0) {
+		return {};
+	}
+
+	const sims: Array<[EntityType, number]> = [];
+	for (const [entityType, protoVec] of prototypeVectors.entries()) {
+		if (protoVec.length !== queryVector.length) {
+			continue;
+		}
+		sims.push([entityType, cosineSimilarity(queryVector, protoVec)]);
+	}
+	if (sims.length < 2) {
+		return {};
+	}
+
+	sims.sort((a, b) => b[1] - a[1]);
+	const mean = sims.reduce((sum, [, s]) => sum + s, 0) / sims.length;
+	const maxSim = sims[0]![1];
+	const secondSim = sims[1]![1];
+	const spread = maxSim - mean;
+	const margin = maxSim - secondSim;
+	if (spread < 0.055 || margin < 0.02) {
+		return {};
+	}
+
+	const out: Partial<Record<EntityType, number>> = {};
+	for (const [entityType, sim] of sims) {
+		if (sim >= mean + 0.055 && sim >= maxSim - 0.04) {
+			out[entityType] = Number(
+				Math.min(1, Math.max(0, (sim - mean) / spread)).toFixed(4),
+			);
+		}
+	}
+	return out;
+}
+
+/**
+ * Blends rule-based and zero-shot vector type weights into a unified `[0, 1]` map.
+ */
+export function mergeTypeWeights(
+	ruleWeights?: Partial<Record<EntityType, number>>,
+	vectorWeights?: Partial<Record<EntityType, number>>,
+): Partial<Record<EntityType, number>> {
+	const vecEntries = Object.entries(vectorWeights ?? {}).filter(
+		([, v]) => typeof v === 'number' && v > 0,
+	) as Array<[EntityType, number]>;
+	if (vecEntries.length === 0) {
+		return { ...(ruleWeights ?? {}) };
+	}
+
+	const combined = new Map<EntityType, number>();
+	const keys = new Set<EntityType>([
+		...(Object.keys(ruleWeights ?? {}) as EntityType[]),
+		...vecEntries.map(([t]) => t),
+	]);
+
+	for (const entityType of keys) {
+		const rule = ruleWeights?.[entityType] ?? 0;
+		const vec = vectorWeights?.[entityType] ?? 0;
+		const blended =
+			vec > 0 && rule > 0
+				? 0.65 * vec + 0.35 * rule
+				: vec > 0
+					? vec
+					: 0.55 * rule;
+		if (blended >= 0.2) {
+			combined.set(entityType, blended);
+		}
+	}
+
+	return normalizeWeightRecord(combined.entries(), 0.2);
+}
+
+function collectMentionWordTokens(
+	mentionedIds: readonly string[],
+	nodes: readonly GraphNode[],
+): string[] {
+	if (mentionedIds.length === 0 || nodes.length === 0) {
+		return [];
+	}
+	const mentionedSet = new Set(mentionedIds);
+	const entityWords: string[] = [];
+	for (const node of nodes) {
+		if (!mentionedSet.has(node.id)) {
+			continue;
+		}
+		for (const label of [node.title, ...node.aliases]) {
+			const norm = normalizeText(label);
+			if (!norm) {
+				continue;
+			}
+			for (const tok of tokenizeWords(norm)) {
+				const clean = tok.replace(/^'+|'+$/g, '');
+				if (clean.length >= 3) {
+					entityWords.push(clean);
+				}
+			}
+		}
+	}
+	return entityWords;
+}
+
+function filterFocusWordsOutsideMentions(
+	words: readonly string[],
+	mentionedIds: readonly string[],
+	nodes: readonly GraphNode[],
+): string[] {
+	const entityWords = collectMentionWordTokens(mentionedIds, nodes);
+	if (entityWords.length === 0) {
+		return [...words];
+	}
+
+	const focusWords = words.filter((word) => {
+		const isInsideMention = entityWords.some((ew) => {
+			if (word === ew) {
+				return true;
+			}
+			if (word.length >= 4 && ew.length >= 4) {
+				const minStem = Math.min(4, word.length, ew.length);
+				return (
+					word.startsWith(ew.slice(0, minStem)) &&
+					(word.startsWith(ew.slice(0, Math.max(4, ew.length - 2))) ||
+						ew.startsWith(word.slice(0, Math.max(4, word.length - 2))))
+				);
+			}
+			return false;
+		});
+		return !isInsideMention;
+	});
+
+	return focusWords.length > 0 ? focusWords : [...words];
+}
+
+function collectRuleTypeWeights(
+	words: readonly string[],
+	mentionedIds: readonly string[],
+	nodes: readonly GraphNode[],
+): {
+	typeWeights: Partial<Record<EntityType, number>>;
+	preferredTypes: EntityType[];
+} {
+	const focusWords = filterFocusWordsOutsideMentions(words, mentionedIds, nodes);
+	const typeCounts = new Map<EntityType, number>();
+
+	for (const rule of INTENT_TYPE_HINTS) {
+		let matchedCount = 0;
+		for (const stem of rule.stems) {
+			if (matchesStemBoundary(focusWords, stem)) {
+				matchedCount += 1;
+				if (matchedCount >= 2) {
+					break;
+				}
+			}
+		}
+		if (matchedCount > 0) {
+			const primaryBoost = 0.5 * matchedCount;
+			const secondaryBoost = 0.25 * matchedCount;
+			rule.types.forEach((entityType, idx) => {
+				addTypeWeight(
+					typeCounts,
+					entityType,
+					idx === 0 ? primaryBoost : secondaryBoost,
+				);
+			});
+		}
+	}
+
+	const maxRaw = Math.max(0, ...typeCounts.values());
+	if (maxRaw <= 0) {
+		return { typeWeights: {}, preferredTypes: [] };
+	}
+
+	const denom = Math.max(maxRaw, 1.0);
+	const typeWeights: Partial<Record<EntityType, number>> = {};
+	for (const [entityType, raw] of typeCounts.entries()) {
+		typeWeights[entityType] = Number(
+			Math.min(1, Math.max(0, raw / denom)).toFixed(4),
+		);
+	}
+
+	return {
+		typeWeights,
+		preferredTypes: sortTypesByWeight(typeWeights, 0.25),
+	};
 }
 
 /**
@@ -387,8 +704,7 @@ export function classifyIntent(
 	}
 
 	const mentionedIds = detectEntityMentionsInText(query, nodes);
-	const preferredTypes = collectPreferredTypes(
-		normalized,
+	const { typeWeights, preferredTypes } = collectRuleTypeWeights(
 		words,
 		mentionedIds,
 		nodes,
@@ -399,6 +715,7 @@ export function classifyIntent(
 		return {
 			mode: 'MECHANICS',
 			preferredTypes: [],
+			typeWeights: {},
 			confidence: Number(
 				Math.min(0.95, 0.75 + 0.1 * mechMatches.length).toFixed(2),
 			),
@@ -414,6 +731,7 @@ export function classifyIntent(
 		return {
 			mode: 'PLOT_DEEP',
 			preferredTypes,
+			typeWeights,
 			confidence: Number(
 				Math.min(
 					0.95,
@@ -432,6 +750,7 @@ export function classifyIntent(
 		return {
 			mode: 'PLOT_LIGHT',
 			preferredTypes,
+			typeWeights,
 			confidence: 0.75,
 			matchedKeywords,
 		};
@@ -440,6 +759,7 @@ export function classifyIntent(
 	return {
 		mode: 'PLOT_LIGHT',
 		preferredTypes,
+		typeWeights,
 		confidence: 0.4,
 		matchedKeywords,
 	};

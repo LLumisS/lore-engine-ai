@@ -3,6 +3,7 @@ import type {
 	CandidateExclusionReason,
 	CandidateInclusionReason,
 	EntityState,
+	EntityType,
 	GraphEdge,
 	GraphNode,
 	IntentClassification,
@@ -22,7 +23,11 @@ import {
 } from './bm25';
 import { detectEntityMentionsInText } from './entityMatcher';
 import { filterIgnoredGraph, traverseGraph, type TraversalVisit } from './graphAlgo';
-import { classifyIntent } from './intentRouter';
+import {
+	classifyIntent,
+	mergeTypeWeights,
+	sortTypesByWeight,
+} from './intentRouter';
 import { scoreCandidate } from './scoring';
 import { resolveEffectiveState } from './stateResolver';
 import { estimateTokens } from './tokenizer';
@@ -80,6 +85,7 @@ export interface AssembleContextParams {
 	events: SessionEvent[];
 	settings: PluginSettings;
 	anchorMatches?: HybridAnchorMatch[];
+	vectorTypeWeights?: Partial<Record<EntityType, number>>;
 	activePoolIds?: string[];
 	customNodeIds?: string[];
 	mechanicsRulesText?: string;
@@ -361,8 +367,23 @@ export function assembleContext(params: AssembleContextParams): AssembledContext
 			: params.requestedMode;
 	const intentConfidence =
 		params.requestedMode === 'AUTO' ? inferredIntent.confidence : 1;
+	const effectiveTypeWeights =
+		resolvedMode === 'MECHANICS'
+			? {}
+			: mergeTypeWeights(
+					inferredIntent.typeWeights,
+					params.vectorTypeWeights,
+				);
+	const mergedPreferredTypes =
+		resolvedMode === 'MECHANICS'
+			? []
+			: sortTypesByWeight(effectiveTypeWeights, 0.25);
 	const preferredTypes =
-		resolvedMode === 'MECHANICS' ? [] : inferredIntent.preferredTypes;
+		resolvedMode === 'MECHANICS'
+			? []
+			: mergedPreferredTypes.length > 0
+				? mergedPreferredTypes
+				: inferredIntent.preferredTypes;
 
 	const verifiedEvents = params.events
 		.filter((event) => event.userVerified === true)
@@ -679,6 +700,7 @@ export function assembleContext(params: AssembleContextParams): AssembledContext
 						semanticScore: semanticByNodeId.get(visit.nodeId) ?? 0,
 						hopDistance: 1,
 						preferredTypes,
+						typeWeights: effectiveTypeWeights,
 						maxTotalDegree,
 						maxSessionId,
 						verifiedEvents,
@@ -766,6 +788,7 @@ export function assembleContext(params: AssembleContextParams): AssembledContext
 			semanticScore,
 			hopDistance: visit.hopDistance,
 			preferredTypes,
+			typeWeights: effectiveTypeWeights,
 			maxTotalDegree,
 			maxSessionId,
 			verifiedEvents,
