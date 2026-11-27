@@ -285,6 +285,7 @@ describe('contextAssembler (Stage 5 core)', () => {
 				stateChanges: [
 					{
 						subject: 'Барон Келд',
+						subjectId: 'World/NPC/Baron Keld.md',
 						newStatusType: 'ACTIVE',
 						newStatusNote: 'живий знову',
 					},
@@ -500,7 +501,7 @@ describe('contextAssembler (Stage 5 core)', () => {
 				'Портове місто на перехресті торгових шляхів.',
 				'',
 				'[АКТУАЛЬНІ ПОДІЇ]',
-				'- Сесія 2: вбивство: Агенти Гільдії Тіней вбили Барона Келда під час перевороту в Окхейвені. (суб\'єкти: [[Baron Keld]], [[World/Factions/Shadow Guild.md]]) ⚠ Стан [[Барон Келд]]: TERMINATED — вбитий під час заколоту',
+				'- Сесія 2: вбивство: Агенти Гільдії Тіней вбили Барона Келда під час перевороту в Окхейвені. (суб\'єкти: [[Baron Keld]], [[World/Factions/Shadow Guild.md]]) ⚠ Стан [[Baron Keld]]: TERMINATED — вбитий під час заколоту',
 			].join('\n'),
 		);
 	});

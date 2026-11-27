@@ -2,7 +2,11 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { matchEntityName, resolveSubjects } from '../src/core/entityMatcher';
+import {
+	detectEntityMentionsInText,
+	matchEntityName,
+	resolveSubjects,
+} from '../src/core/entityMatcher';
 import {
 	getVerifiedEventsForNode,
 	resolveEffectiveState,
@@ -84,6 +88,38 @@ describe('entityMatcher', () => {
 		expect(resolved.subjectIds).toEqual(['World/NPC/Baron Keld.md']);
 		expect(resolved.unresolvedSubjects).toEqual(['Невідомий Асасин']);
 	});
+
+	it('strips outer single quotes in entity titles while preserving internal apostrophes', () => {
+		const quotedShop: GraphNode = {
+			...fixture.nodes[0]!,
+			id: "World/Locations/Магазин 'Лисы'.md",
+			title: "Магазин 'Лисы'",
+			aliases: [],
+			type: 'LOCATION',
+		};
+		const apostropheTower: GraphNode = {
+			...fixture.nodes[0]!,
+			id: "World/Locations/Кам'яна вежа.md",
+			title: "Кам'яна вежа",
+			aliases: [],
+			type: 'LOCATION',
+		};
+		const nodes = [quotedShop, apostropheTower];
+
+		expect(
+			detectEntityMentionsInText(
+				'С Магазином Лисы все в порядке? Ассортимент чем может похвастаться?',
+				nodes,
+			),
+		).toEqual(["World/Locations/Магазин 'Лисы'.md"]);
+
+		expect(
+			detectEntityMentionsInText(
+				"Зустріч призначили біля Кам'яної вежі на світанку.",
+				nodes,
+			),
+		).toEqual(["World/Locations/Кам'яна вежа.md"]);
+	});
 });
 
 describe('stateResolver', () => {
@@ -119,6 +155,7 @@ describe('stateResolver', () => {
 				stateChanges: [
 					{
 						subject: 'Барон Келд',
+						subjectId: 'World/NPC/Baron Keld.md',
 						newStatusType: 'ACTIVE',
 						newStatusNote: 'воскрес',
 					},
@@ -168,5 +205,85 @@ describe('stateResolver', () => {
 		expect(
 			getVerifiedEventsForNode('World/NPC/Baron Keld.md', fixture.events),
 		).toHaveLength(1);
+	});
+
+	it('resolves strictly by StateChange.subjectId even across title changes or ambiguous names', () => {
+		const baseNode = fixture.nodes[0]!;
+		const guardNorth: GraphNode = {
+			...baseNode,
+			id: 'World/NPC/Guard North.md',
+			title: 'Вартовий Півночі',
+			aliases: ['Вартовий'],
+			staticState: {
+				statusType: 'ACTIVE',
+				statusNote: 'на посту',
+				sessionUpdated: null,
+				source: 'TAG',
+			},
+		};
+		const guardSouth: GraphNode = {
+			...baseNode,
+			id: 'World/NPC/Guard South.md',
+			title: 'Вартовий Півдня',
+			aliases: ['Вартовий'],
+			staticState: {
+				statusType: 'ACTIVE',
+				statusNote: 'на брамі',
+				sessionUpdated: null,
+				source: 'TAG',
+			},
+		};
+
+		const events: SessionEvent[] = [
+			{
+				id: 'evt-guard-direct-id',
+				sessionId: 5,
+				sourceNoteId: 'Sessions/Session 5.md',
+				subjects: ['Вартовий'],
+				subjectIds: [
+					'World/NPC/Guard North.md',
+					'World/NPC/Guard South.md',
+				],
+				action: 'поранення',
+				details: 'Один із вартових вибув зі строю.',
+				stateChanges: [
+					{
+						subject: 'Стара назва до перейменування',
+						subjectId: 'World/NPC/Guard North.md',
+						newStatusType: 'INACTIVE',
+						newStatusNote: 'важко поранений',
+					},
+				],
+				userVerified: true,
+				createdAt: 1700001200,
+			},
+			{
+				id: 'evt-no-subject-id',
+				sessionId: 6,
+				sourceNoteId: 'Sessions/Session 6.md',
+				subjects: ['Вартовий Півдня'],
+				subjectIds: ['World/NPC/Guard South.md'],
+				action: 'перевірка',
+				details: 'Запис без subjectId не змінює стан напряму.',
+				stateChanges: [
+					{
+						subject: 'Вартовий Півдня',
+						newStatusType: 'TERMINATED',
+						newStatusNote: 'без id',
+					},
+				],
+				userVerified: true,
+				createdAt: 1700001300,
+			},
+		];
+
+		const northState = resolveEffectiveState(guardNorth, events);
+		expect(northState.statusType).toBe('INACTIVE');
+		expect(northState.statusNote).toBe('важко поранений');
+		expect(northState.source).toBe('EVENT');
+
+		const southState = resolveEffectiveState(guardSouth, events);
+		expect(southState.statusType).toBe('ACTIVE');
+		expect(southState.source).toBe('TAG');
 	});
 });

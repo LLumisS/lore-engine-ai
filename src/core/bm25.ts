@@ -107,6 +107,7 @@ export function tokenizeForBm25(text: string): string[] {
 
 	const rawTokens = normalized
 		.split(/[^a-zа-яіїєґ0-9']+/)
+		.map((token) => token.replace(/^'+|'+$/g, ''))
 		.filter((token) => token.length >= 2);
 
 	const terms: string[] = [];

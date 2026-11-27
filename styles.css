@@ -395,6 +395,35 @@
 	flex-shrink: 0;
 }
 
+.lore-suggest-item {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.lore-suggest-main {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--size-4-2);
+}
+
+.lore-suggest-title {
+	font-weight: var(--font-medium);
+	color: var(--text-normal);
+}
+
+.lore-suggest-type {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-accent);
+	flex-shrink: 0;
+}
+
+.lore-suggest-meta {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+
 .lore-anchor-results {
 	display: flex;
 	flex-direction: column;

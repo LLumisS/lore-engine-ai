@@ -27,6 +27,7 @@ import type {
 	StatusType,
 	UiLanguage,
 } from '../types';
+import { EntityNodeSuggest } from './entitySuggest';
 
 const STATUS_OPTIONS: readonly StatusType[] = [
 	'ACTIVE',
@@ -94,6 +95,7 @@ export class SessionEventPreviewModal extends Modal {
 	private sessionIdInput: TextComponent | null = null;
 	private saveBtn: ButtonComponent | null = null;
 	private abortController: AbortController | null = null;
+	private activeSuggests: EntityNodeSuggest[] = [];
 	private isExtracting = false;
 	private isAborted = false;
 	private isClosed = false;
@@ -332,7 +334,15 @@ export class SessionEventPreviewModal extends Modal {
 		}
 	}
 
+	private closeActiveSuggests(): void {
+		for (const suggest of this.activeSuggests) {
+			suggest.close();
+		}
+		this.activeSuggests = [];
+	}
+
 	private renderDrafts(): void {
+		this.closeActiveSuggests();
 		if (!this.listEl) {
 			return;
 		}
@@ -385,26 +395,51 @@ export class SessionEventPreviewModal extends Modal {
 					});
 				});
 
+			const nodeById = new Map(this.nodes.map((node) => [node.id, node]));
 			const badgesEl = card.createDiv({ cls: 'lore-chip-list' });
 			const renderResolutionBadges = (): void => {
 				badgesEl.empty();
-				const names = Array.from(
-					new Set(
-						[
-							...draft.subjects,
-							...draft.stateChanges.map((sc) => sc.subject),
-						]
-							.map((s) => s.trim())
-							.filter((s) => s.length > 0),
-					),
-				);
+				const renderedNodeIds = new Set<string>();
+				const namesToMatch = new Set<string>();
 
-				for (const name of names) {
+				for (const sc of draft.stateChanges) {
+					if (sc.subjectId) {
+						const linked = nodeById.get(sc.subjectId);
+						if (linked) {
+							if (!renderedNodeIds.has(linked.id)) {
+								renderedNodeIds.add(linked.id);
+								badgesEl.createSpan({
+									cls: 'lore-badge lore-badge-success',
+									text: formatMessage(
+										t(this.lang, 'eventModalResolvedBadge'),
+										{ title: linked.title },
+									),
+								});
+							}
+							continue;
+						}
+					}
+					const cleanSc = sc.subject.trim();
+					if (cleanSc.length > 0) {
+						namesToMatch.add(cleanSc);
+					}
+				}
+
+				for (const rawSubject of draft.subjects) {
+					const clean = rawSubject.trim();
+					if (clean.length > 0) {
+						namesToMatch.add(clean);
+					}
+				}
+
+				for (const name of namesToMatch) {
 					const match = matchEntityName(name, this.nodes);
 					if (match.id !== null) {
-						const matchedNode = this.nodes.find(
-							(n) => n.id === match.id,
-						);
+						if (renderedNodeIds.has(match.id)) {
+							continue;
+						}
+						renderedNodeIds.add(match.id);
+						const matchedNode = nodeById.get(match.id);
 						badgesEl.createSpan({
 							cls: 'lore-badge lore-badge-success',
 							text: formatMessage(
@@ -440,13 +475,27 @@ export class SessionEventPreviewModal extends Modal {
 				.setName(t(this.lang, 'eventModalSubjectsLabel'))
 				.addText((text) => {
 					text.inputEl.addClass('lore-input-wide');
-					text.setValue(draft.subjects.join(', ')).onChange((val) => {
+					const syncSubjects = (val: string): void => {
 						draft.subjects = val
 							.split(',')
 							.map((s) => s.trim())
 							.filter((s) => s.length > 0);
 						renderResolutionBadges();
-					});
+					};
+					text.setValue(draft.subjects.join(', ')).onChange(
+						syncSubjects,
+					);
+					this.activeSuggests.push(
+						new EntityNodeSuggest({
+							app: this.app,
+							inputEl: text.inputEl,
+							nodes: this.nodes,
+							multiComma: true,
+							onPick: (_node, nextVal) => {
+								syncSubjects(nextVal);
+							},
+						}),
+					);
 				});
 
 			card.appendChild(badgesEl);
@@ -459,8 +508,15 @@ export class SessionEventPreviewModal extends Modal {
 					btn.setButtonText(
 						t(this.lang, 'eventModalAddStateChangeBtn'),
 					).onClick(() => {
+						const initialSubject = draft.subjects[0] ?? '';
+						const initialMatch = initialSubject
+							? matchEntityName(initialSubject, this.nodes)
+							: null;
 						draft.stateChanges.push({
-							subject: draft.subjects[0] ?? '',
+							subject: initialSubject,
+							...(initialMatch?.id
+								? { subjectId: initialMatch.id }
+								: {}),
 							newStatusType: 'ACTIVE',
 							newStatusNote: '',
 						});
@@ -479,8 +535,22 @@ export class SessionEventPreviewModal extends Modal {
 				});
 				subjInput.addEventListener('input', () => {
 					sc.subject = subjInput.value;
+					delete sc.subjectId;
 					renderResolutionBadges();
 				});
+				this.activeSuggests.push(
+					new EntityNodeSuggest({
+						app: this.app,
+						inputEl: subjInput,
+						nodes: this.nodes,
+						multiComma: false,
+						onPick: (node) => {
+							sc.subject = node.title;
+							sc.subjectId = node.id;
+							renderResolutionBadges();
+						},
+					}),
+				);
 
 				const statusSelect = scRow.createEl('select', {
 					cls: 'dropdown lore-rule-type',
@@ -551,6 +621,7 @@ export class SessionEventPreviewModal extends Modal {
 
 	onClose(): void {
 		this.isClosed = true;
+		this.closeActiveSuggests();
 		this.abortController?.abort();
 		this.abortController = null;
 		this.contentEl.empty();

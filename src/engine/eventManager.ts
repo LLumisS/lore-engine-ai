@@ -1,5 +1,5 @@
 import { normalizePath, type App, type TFile } from 'obsidian';
-import { resolveSubjects } from '../core/entityMatcher';
+import { matchEntityName, resolveSubjects } from '../core/entityMatcher';
 import { normalizeText } from '../core/statusRules';
 import { estimateTokens } from '../core/tokenizer';
 import type { ILlmProvider, LlmChatMessage } from '../llm/llmProvider';
@@ -382,6 +382,52 @@ function makeEventId(sessionId: number, index: number): string {
 	return `evt-s${sessionId}-${Date.now()}-${index}-${rand}`;
 }
 
+function resolveStateChanges(
+	stateChanges: StateChange[],
+	nodes: GraphNode[],
+): StateChange[] {
+	const nodeById = new Map(nodes.map((node) => [node.id, node]));
+	return stateChanges.map((sc) => {
+		const trimmedSubject = sc.subject.trim();
+		if (sc.subjectId && nodeById.has(sc.subjectId)) {
+			return {
+				...sc,
+				subject: trimmedSubject,
+				subjectId: sc.subjectId,
+			};
+		}
+		const match = matchEntityName(trimmedSubject, nodes);
+		if (match.id !== null) {
+			return {
+				subject: trimmedSubject,
+				subjectId: match.id,
+				newStatusType: sc.newStatusType,
+				newStatusNote: sc.newStatusNote,
+			};
+		}
+		return {
+			subject: trimmedSubject,
+			newStatusType: sc.newStatusType,
+			newStatusNote: sc.newStatusNote,
+		};
+	});
+}
+
+function mergeResolvedSubjectIds(
+	baseIds: string[],
+	stateChanges: StateChange[],
+): string[] {
+	const seen = new Set(baseIds);
+	const merged = [...baseIds];
+	for (const sc of stateChanges) {
+		if (sc.subjectId && !seen.has(sc.subjectId)) {
+			seen.add(sc.subjectId);
+			merged.push(sc.subjectId);
+		}
+	}
+	return merged;
+}
+
 /**
  * Idempotently replaces all events from `sourceNoteId`, preserving `id`,
  * `createdAt`, and `userVerified` for previously verified events with identical text.
@@ -402,11 +448,21 @@ export function mergeReparsedSessionEvents(params: {
 
 	const usedPriorIds = new Set<string>();
 	const mergedForNote = params.newDrafts.map((draft, idx) => {
+		const resolvedStateChanges = resolveStateChanges(
+			draft.stateChanges,
+			params.nodes,
+		);
 		const allSubjectNames = [
 			...draft.subjects,
-			...draft.stateChanges.map((sc) => sc.subject),
+			...resolvedStateChanges
+				.filter((sc) => !sc.subjectId)
+				.map((sc) => sc.subject),
 		];
 		const resolved = resolveSubjects(allSubjectNames, params.nodes);
+		const subjectIds = mergeResolvedSubjectIds(
+			resolved.subjectIds,
+			resolvedStateChanges,
+		);
 
 		const normAction = normalizeText(draft.action);
 		const normDetails = normalizeText(draft.details);
@@ -426,7 +482,8 @@ export function mergeReparsedSessionEvents(params: {
 			id: matchingVerified?.id ?? draft.id ?? makeEventId(params.sessionId, idx),
 			sessionId: params.sessionId,
 			sourceNoteId: params.sourceNoteId,
-			subjectIds: resolved.subjectIds,
+			subjectIds,
+			stateChanges: resolvedStateChanges,
 			userVerified: matchingVerified ? true : draft.userVerified,
 			createdAt: matchingVerified?.createdAt ?? draft.createdAt,
 		};
@@ -629,7 +686,7 @@ export class EventManager {
 	}
 
 	/**
-	 * Updates `sourceNoteId` and `subjectIds` when a vault note is renamed.
+	 * Updates `sourceNoteId`, `subjectIds`, and `stateChanges[].subjectId` when a vault note is renamed.
 	 */
 	async handleNoteRename(oldPath: string, newPath: string): Promise<void> {
 		let changed = false;
@@ -644,6 +701,17 @@ export class EventManager {
 					...updated,
 					subjectIds: evt.subjectIds.map((id) =>
 						id === oldPath ? newPath : id,
+					),
+				};
+				changed = true;
+			}
+			if (evt.stateChanges.some((sc) => sc.subjectId === oldPath)) {
+				updated = {
+					...updated,
+					stateChanges: updated.stateChanges.map((sc) =>
+						sc.subjectId === oldPath
+							? { ...sc, subjectId: newPath }
+							: sc,
 					),
 				};
 				changed = true;
@@ -667,7 +735,7 @@ export class EventManager {
 
 	/**
 	 * When a note is deleted, NEVER delete stored events: detach its path from
-	 * `subjectIds` so affected subjects become unresolved for GM review.
+	 * `subjectIds` and `stateChanges[].subjectId` so affected subjects become unresolved for GM review.
 	 */
 	async handleNoteDelete(deletedPath: string): Promise<void> {
 		let changed = false;
@@ -676,16 +744,25 @@ export class EventManager {
 			changed = true;
 		}
 		this.events = this.events.map((evt) => {
-			if (evt.subjectIds.includes(deletedPath)) {
-				changed = true;
-				return {
-					...evt,
-					subjectIds: evt.subjectIds.filter(
-						(id) => id !== deletedPath,
-					),
-				};
+			const hasEvtSubject = evt.subjectIds.includes(deletedPath);
+			const hasScSubject = evt.stateChanges.some(
+				(sc) => sc.subjectId === deletedPath,
+			);
+			if (!hasEvtSubject && !hasScSubject) {
+				return evt;
 			}
-			return evt;
+			changed = true;
+			return {
+				...evt,
+				subjectIds: evt.subjectIds.filter((id) => id !== deletedPath),
+				stateChanges: evt.stateChanges.map((sc) => {
+					if (sc.subjectId !== deletedPath) {
+						return sc;
+					}
+					const { subjectId: _removed, ...rest } = sc;
+					return rest;
+				}),
+			};
 		});
 
 		if (changed) {
@@ -856,20 +933,30 @@ export class EventManager {
 
 		const now = Date.now();
 		const drafts: SessionEvent[] = collectedRaw.map((raw, idx) => {
+			const resolvedStateChanges = resolveStateChanges(
+				raw.stateChanges,
+				nodes,
+			);
 			const allNames = [
 				...raw.subjects,
-				...raw.stateChanges.map((sc) => sc.subject),
+				...resolvedStateChanges
+					.filter((sc) => !sc.subjectId)
+					.map((sc) => sc.subject),
 			];
 			const resolved = resolveSubjects(allNames, nodes);
+			const subjectIds = mergeResolvedSubjectIds(
+				resolved.subjectIds,
+				resolvedStateChanges,
+			);
 			return {
 				id: makeEventId(sessionId, idx),
 				sessionId,
 				sourceNoteId: file.path,
 				subjects: raw.subjects,
-				subjectIds: resolved.subjectIds,
+				subjectIds,
 				action: raw.action,
 				details: raw.details,
-				stateChanges: raw.stateChanges,
+				stateChanges: resolvedStateChanges,
 				userVerified: false,
 				createdAt: now,
 			};

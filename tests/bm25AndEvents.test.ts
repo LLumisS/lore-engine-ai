@@ -47,6 +47,11 @@ describe('deterministic Cyrillic BM25 & hybrid fusion', () => {
 		expect(nom).toContain('келд');
 		expect(gen).toContain('келд');
 		expect(dat).toContain('келд');
+
+		expect(tokenizeForBm25("Магазин 'Лисы'")).toEqual(
+			tokenizeForBm25('Магазин Лисы'),
+		);
+		expect(tokenizeForBm25("ув'язнений у вежі")).toContain("ув'язнен");
 	});
 
 	it('ranks expected nodes first across Ukrainian inflected queries deterministically', () => {
@@ -237,6 +242,49 @@ describe('session event extraction validation & persistence helpers', () => {
 		expect(s2.id).toBe('evt-old-1');
 		expect(s2.userVerified).toBe(true);
 		expect(s2.subjectIds).toEqual(['World/NPC/Baron Keld.md']);
+
+		// StateChange.subjectId must be auto-populated and explicit subjectId preserved on merge
+		const withStateChanges = mergeReparsedSessionEvents({
+			existingEvents: [],
+			sourceNoteId: 'Sessions/Session 2.md',
+			sessionId: 2,
+			newDrafts: [
+				{
+					id: 'evt-sc-temp',
+					sessionId: 2,
+					sourceNoteId: 'Sessions/Session 2.md',
+					subjects: ['Окхейвен'],
+					subjectIds: [],
+					action: 'заколот',
+					details: 'Подія зі змінами станів.',
+					stateChanges: [
+						{
+							subject: 'Барона Келда',
+							newStatusType: 'TERMINATED',
+							newStatusNote: 'загинув',
+						},
+						{
+							subject: 'Вручну обрана сутність',
+							subjectId: 'World/NPC/Whisperer Nika.md',
+							newStatusType: 'INACTIVE',
+							newStatusNote: 'переховується',
+						},
+					],
+					userVerified: true,
+					createdAt: 2000,
+				},
+			],
+			nodes: fixture.nodes,
+		});
+		expect(withStateChanges[0]!.stateChanges[0]!.subjectId).toBe(
+			'World/NPC/Baron Keld.md',
+		);
+		expect(withStateChanges[0]!.stateChanges[1]!.subjectId).toBe(
+			'World/NPC/Whisperer Nika.md',
+		);
+		expect(withStateChanges[0]!.subjectIds).toContain(
+			'World/NPC/Whisperer Nika.md',
+		);
 
 		expect(parsePersistedEventsFile('{ broken json').ok).toBe(false);
 		const withStates = parsePersistedEventsFile(

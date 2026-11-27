@@ -22,6 +22,7 @@ const AMBIGUITY_MARGIN = 0.06;
 function splitWords(normalized: string): string[] {
 	return normalized
 		.split(/[^a-zа-яіїєґ0-9']+/)
+		.map((word) => word.replace(/^'+|'+$/g, ''))
 		.filter((word) => word.length > 0);
 }
 
@@ -445,13 +446,17 @@ function tokenizeRawWordsWithCase(
 
 	const result: Array<{ normalized: string; isCapitalized: boolean }> = [];
 	for (const part of rawParts) {
-		const normalized = normalizeText(part);
+		const stripped = part.replace(/^'+|'+$/g, '');
+		if (!stripped) {
+			continue;
+		}
+		const normalized = normalizeText(stripped);
 		if (!normalized) {
 			continue;
 		}
 		result.push({
 			normalized,
-			isCapitalized: CAPITALIZED_START_REGEX.test(part),
+			isCapitalized: CAPITALIZED_START_REGEX.test(stripped),
 		});
 	}
 	return result;

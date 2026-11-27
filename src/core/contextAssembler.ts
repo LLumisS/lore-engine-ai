@@ -25,7 +25,6 @@ import { filterIgnoredGraph, traverseGraph, type TraversalVisit } from './graphA
 import { classifyIntent } from './intentRouter';
 import { scoreCandidate } from './scoring';
 import { resolveEffectiveState } from './stateResolver';
-import { normalizeText } from './statusRules';
 import { estimateTokens } from './tokenizer';
 
 const TOKEN_SAFETY_FACTOR = 0.9;
@@ -143,10 +142,13 @@ function formatEventLine(
 			? ' ' +
 				event.stateChanges
 					.map((sc) => {
+						const scTitle = sc.subjectId
+							? (nodeById.get(sc.subjectId)?.title ?? sc.subject)
+							: sc.subject;
 						const noteSuffix = formatStateNoteSuffix(
 							sc.newStatusNote,
 						);
-						return `⚠ ${labels.stateLabel} [[${sc.subject}]]: ${sc.newStatusType}${noteSuffix}`;
+						return `⚠ ${labels.stateLabel} [[${scTitle}]]: ${sc.newStatusType}${noteSuffix}`;
 					})
 					.join('; ')
 			: '';
@@ -162,27 +164,15 @@ function formatEventLine(
 function eventTouchesCandidate(
 	event: SessionEvent,
 	relevantIds: Set<string>,
-	candidateNodes: GraphNode[],
-	nodeNormalizedNames: Map<string, Set<string>>,
 ): boolean {
 	for (const id of event.subjectIds) {
 		if (relevantIds.has(id)) {
 			return true;
 		}
 	}
-	if (event.stateChanges.length === 0) {
-		return false;
-	}
-	for (const node of candidateNodes) {
-		const names = nodeNormalizedNames.get(node.id);
-		if (!names) {
-			continue;
-		}
-		for (const sc of event.stateChanges) {
-			const clean = normalizeText(sc.subject);
-			if (clean && names.has(clean)) {
-				return true;
-			}
+	for (const sc of event.stateChanges) {
+		if (sc.subjectId && relevantIds.has(sc.subjectId)) {
+			return true;
 		}
 	}
 	return false;
@@ -858,18 +848,6 @@ export function assembleContext(params: AssembleContextParams): AssembledContext
 	const relevantEntityIdSet = new Set(
 		eventCandidatePool.map((entry) => entry.node.id),
 	);
-	const eventCandidateNodes = eventCandidatePool.map((entry) => entry.node);
-	const normalizedNamesByNode = new Map<string, Set<string>>();
-	for (const node of eventCandidateNodes) {
-		normalizedNamesByNode.set(
-			node.id,
-			new Set(
-				[node.title, ...node.aliases]
-					.map((name) => normalizeText(name))
-					.filter((name) => name.length > 0),
-			),
-		);
-	}
 
 	const eventLines: string[] = [];
 	const includedEventIds: string[] = [];
@@ -877,12 +855,7 @@ export function assembleContext(params: AssembleContextParams): AssembledContext
 
 	if (!settings.experiment.disableTemporalStratification && maxEventsTokens > 0 && relevantEntityIdSet.size > 0) {
 		const matchingEvents = verifiedEvents.filter((evt) =>
-			eventTouchesCandidate(
-				evt,
-				relevantEntityIdSet,
-				eventCandidateNodes,
-				normalizedNamesByNode,
-			),
+			eventTouchesCandidate(evt, relevantEntityIdSet),
 		);
 
 		const eventsHeaderOverhead = estimateTokens(`${labels.recentEvents}\n`);

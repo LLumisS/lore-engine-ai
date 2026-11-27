@@ -55,6 +55,7 @@ export interface GraphEdge {
 
 export interface StateChange {
 	subject: string;
+	subjectId?: string;
 	newStatusType: StatusType;
 	newStatusNote: string;
 }

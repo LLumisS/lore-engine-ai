@@ -518,6 +518,7 @@
 			"stateChanges": [
 				{
 					"subject": "Барон Келд",
+					"subjectId": "World/NPC/Baron Keld.md",
 					"newStatusType": "TERMINATED",
 					"newStatusNote": "вбитий під час заколоту"
 				}
