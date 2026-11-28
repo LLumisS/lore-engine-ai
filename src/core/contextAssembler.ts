@@ -7,6 +7,7 @@ import type {
 	GraphEdge,
 	GraphNode,
 	IntentClassification,
+	PersistedChatTurn,
 	PluginSettings,
 	RetrievalMode,
 	SessionEvent,
@@ -88,9 +89,65 @@ export interface AssembleContextParams {
 	vectorTypeWeights?: Partial<Record<EntityType, number>>;
 	activePoolIds?: string[];
 	customNodeIds?: string[];
+	deliveredNoteSignatures?: ReadonlyMap<string, string>;
+	deliveredEventSignatures?: ReadonlyMap<string, string>;
 	mechanicsRulesText?: string;
 	intentOverride?: IntentClassification;
 	now?: number;
+}
+
+/**
+ * Computes a deterministic fingerprint (`length:fnv1aHex`) for an exact rendered
+ * context block so follow-up turns can omit unchanged notes/events while
+ * automatically refreshing modified content or evicted turns.
+ */
+export function computeContextBlockSignature(text: string): string {
+	let hash = 0x811c9dc5;
+	for (let i = 0; i < text.length; i++) {
+		hash ^= text.charCodeAt(i);
+		hash = Math.imul(hash, 0x01000193) >>> 0;
+	}
+	return `${text.length}:${hash.toString(16).padStart(8, '0')}`;
+}
+
+/**
+ * Collects the active context signatures still present inside the trimmed chat
+ * history window so Delta-RAG can keep KV-cache prefixes append-only.
+ */
+export function collectDeliveredContextFromHistory(
+	history: readonly PersistedChatTurn[],
+): {
+	noteSignatures: Map<string, string>;
+	eventSignatures: Map<string, string>;
+} {
+	const noteSignatures = new Map<string, string>();
+	const eventSignatures = new Map<string, string>();
+
+	for (const turn of history) {
+		if (turn.role !== 'user') {
+			continue;
+		}
+		if (turn.deliveredNoteSignatures) {
+			for (const [id, sig] of Object.entries(
+				turn.deliveredNoteSignatures,
+			)) {
+				if (sig) {
+					noteSignatures.set(id, sig);
+				}
+			}
+		}
+		if (turn.deliveredEventSignatures) {
+			for (const [id, sig] of Object.entries(
+				turn.deliveredEventSignatures,
+			)) {
+				if (sig) {
+					eventSignatures.set(id, sig);
+				}
+			}
+		}
+	}
+
+	return { noteSignatures, eventSignatures };
 }
 
 function isNodeIgnored(node: GraphNode): boolean {
@@ -146,17 +203,17 @@ function formatEventLine(
 	const stateChangeText =
 		event.stateChanges.length > 0
 			? ' ' +
-				event.stateChanges
-					.map((sc) => {
-						const scTitle = sc.subjectId
-							? (nodeById.get(sc.subjectId)?.title ?? sc.subject)
-							: sc.subject;
-						const noteSuffix = formatStateNoteSuffix(
-							sc.newStatusNote,
-						);
-						return `⚠ ${labels.stateLabel} [[${scTitle}]]: ${sc.newStatusType}${noteSuffix}`;
-					})
-					.join('; ')
+			event.stateChanges
+				.map((sc) => {
+					const scTitle = sc.subjectId
+						? (nodeById.get(sc.subjectId)?.title ?? sc.subject)
+						: sc.subject;
+					const noteSuffix = formatStateNoteSuffix(
+						sc.newStatusNote,
+					);
+					return `⚠ ${labels.stateLabel} [[${scTitle}]]: ${sc.newStatusType}${noteSuffix}`;
+				})
+				.join('; ')
 			: '';
 
 	const summaryParts = [event.action.trim(), event.details.trim()].filter(
@@ -267,14 +324,20 @@ function buildManualCustomSelection(params: {
 	verifiedEvents: SessionEvent[];
 	disableTemporalStratification: boolean;
 	labels: ContextLabels;
+	deliveredNoteSignatures?: ReadonlyMap<string, string>;
+	deliveredEventSignatures?: ReadonlyMap<string, string>;
 }): {
 	loreBlocks: string[];
 	candidates: TracedCandidate[];
 	eventLines: string[];
 	includedEventIds: string[];
+	emittedNoteSignatures: Record<string, string>;
+	emittedEventSignatures: Record<string, string>;
 } {
 	const loreBlocks: string[] = [];
 	const candidates: TracedCandidate[] = [];
+	const emittedNoteSignatures: Record<string, string> = {};
+	const emittedEventSignatures: Record<string, string> = {};
 
 	for (const id of params.customIds) {
 		const node = params.nodeById.get(id);
@@ -291,8 +354,37 @@ function buildManualCustomSelection(params: {
 			params.disableTemporalStratification,
 		);
 		const block = `${header}\n${node.content}`.trim();
+		const blockSig = computeContextBlockSignature(block);
+		const isCachedInHistory =
+			params.deliveredNoteSignatures?.get(node.id) === blockSig;
+
+		if (isCachedInHistory) {
+			candidates.push({
+				nodeId: node.id,
+				title: node.title,
+				type: node.type,
+				effectiveState,
+				hopDistance: 0,
+				path: [node.id],
+				scoreBreakdown: {
+					semantic: 1,
+					proximity: 1,
+					typeBoost: 0,
+					degree: 0,
+					recency: 0,
+					total: 1,
+				},
+				included: true,
+				inclusionReason: 'cached_in_history',
+				includedSections: node.sections.map((s) => s.heading),
+				tokenCount: 0,
+			});
+			continue;
+		}
+
 		const blockTokens = estimateTokens(`${block}\n\n`);
 		loreBlocks.push(block);
+		emittedNoteSignatures[node.id] = blockSig;
 
 		candidates.push({
 			nodeId: node.id,
@@ -322,15 +414,23 @@ function buildManualCustomSelection(params: {
 	if (!params.disableTemporalStratification) {
 		for (const evt of params.verifiedEvents) {
 			if (evt.subjectIds.some((id) => selectedSet.has(id))) {
-				eventLines.push(
-					formatEventLine(evt, params.nodeById, params.labels),
-				);
+				const line = formatEventLine(evt, params.nodeById, params.labels);
+				const evtSig = computeContextBlockSignature(line);
 				includedEventIds.push(evt.id);
+				eventLines.push(line);
+				emittedEventSignatures[evt.id] = evtSig;
 			}
 		}
 	}
 
-	return { loreBlocks, candidates, eventLines, includedEventIds };
+	return {
+		loreBlocks,
+		candidates,
+		eventLines,
+		includedEventIds,
+		emittedNoteSignatures,
+		emittedEventSignatures,
+	};
 }
 
 /**
@@ -371,9 +471,9 @@ export function assembleContext(params: AssembleContextParams): AssembledContext
 		resolvedMode === 'MECHANICS'
 			? {}
 			: mergeTypeWeights(
-					inferredIntent.typeWeights,
-					params.vectorTypeWeights,
-				);
+				inferredIntent.typeWeights,
+				params.vectorTypeWeights,
+			);
 	const mergedPreferredTypes =
 		resolvedMode === 'MECHANICS'
 			? []
@@ -479,6 +579,8 @@ export function assembleContext(params: AssembleContextParams): AssembledContext
 			disableTemporalStratification:
 				settings.experiment.disableTemporalStratification,
 			labels,
+			deliveredNoteSignatures: params.deliveredNoteSignatures,
+			deliveredEventSignatures: params.deliveredEventSignatures,
 		});
 
 		const sectionsOut: string[] = [];
@@ -504,6 +606,8 @@ export function assembleContext(params: AssembleContextParams): AssembledContext
 
 		return {
 			contextText,
+			deliveredNoteSignatures: manual.emittedNoteSignatures,
+			deliveredEventSignatures: manual.emittedEventSignatures,
 			trace: {
 				query: params.query,
 				requestedMode: params.requestedMode,
@@ -874,6 +978,8 @@ export function assembleContext(params: AssembleContextParams): AssembledContext
 
 	const eventLines: string[] = [];
 	const includedEventIds: string[] = [];
+	const emittedNoteSignatures: Record<string, string> = {};
+	const emittedEventSignatures: Record<string, string> = {};
 	let eventsTokens = 0;
 
 	if (!settings.experiment.disableTemporalStratification && maxEventsTokens > 0 && relevantEntityIdSet.size > 0) {
@@ -884,6 +990,7 @@ export function assembleContext(params: AssembleContextParams): AssembledContext
 		const eventsHeaderOverhead = estimateTokens(`${labels.recentEvents}\n`);
 		for (const evt of matchingEvents) {
 			const line = formatEventLine(evt, nodeById, labels);
+			const evtSig = computeContextBlockSignature(line);
 			const nextJoined =
 				eventLines.length === 0
 					? `${labels.recentEvents}\n${line}`
@@ -895,6 +1002,7 @@ export function assembleContext(params: AssembleContextParams): AssembledContext
 			) {
 				eventLines.push(line);
 				includedEventIds.push(evt.id);
+				emittedEventSignatures[evt.id] = evtSig;
 				eventsTokens = nextTokens;
 			}
 		}
@@ -912,6 +1020,25 @@ export function assembleContext(params: AssembleContextParams): AssembledContext
 			// Manual attachments are appended verbatim below outside algorithmic token budget
 			continue;
 		}
+		const header = formatNodeHeader(
+			entry.node,
+			entry.candidate.effectiveState,
+			labels,
+			settings.experiment.disableTemporalStratification,
+		);
+		const fullBlockText = `${header}\n${entry.node.content}`.trim();
+		const fullBlockSig = computeContextBlockSignature(fullBlockText);
+		if (params.deliveredNoteSignatures?.get(entry.node.id) === fullBlockSig) {
+			entry.candidate.included = true;
+			entry.candidate.inclusionReason = 'cached_in_history';
+			entry.candidate.includedSections = entry.node.sections.map(
+				(s) => s.heading,
+			);
+			entry.candidate.tokenCount = 0;
+			packedCandidates.push(entry.candidate);
+			continue;
+		}
+
 		const effectiveHeaderCost = headerPaid ? 0 : baseLoreHeaderCost;
 		const availableForBlock = remainingLoreBudget - effectiveHeaderCost;
 		if (availableForBlock <= 0) {
@@ -922,12 +1049,6 @@ export function assembleContext(params: AssembleContextParams): AssembledContext
 			continue;
 		}
 
-		const header = formatNodeHeader(
-			entry.node,
-			entry.candidate.effectiveState,
-			labels,
-			settings.experiment.disableTemporalStratification,
-		);
 		const fit = buildSectionFitBlock(
 			entry.node,
 			header,
@@ -943,6 +1064,16 @@ export function assembleContext(params: AssembleContextParams): AssembledContext
 			continue;
 		}
 
+		const fitSig = computeContextBlockSignature(fit.text);
+		if (params.deliveredNoteSignatures?.get(entry.node.id) === fitSig) {
+			entry.candidate.included = true;
+			entry.candidate.inclusionReason = 'cached_in_history';
+			entry.candidate.includedSections = fit.includedSections;
+			entry.candidate.tokenCount = 0;
+			packedCandidates.push(entry.candidate);
+			continue;
+		}
+
 		const reason: CandidateInclusionReason =
 			entry.priorityGroup === 0
 				? 'entity_pool'
@@ -951,6 +1082,7 @@ export function assembleContext(params: AssembleContextParams): AssembledContext
 					: 'graph_neighbor';
 
 		loreBlocks.push(fit.text);
+		emittedNoteSignatures[entry.node.id] = fitSig;
 		const spent = effectiveHeaderCost + fit.tokens;
 		remainingLoreBudget = Math.max(0, remainingLoreBudget - spent);
 		headerPaid = true;
@@ -971,9 +1103,13 @@ export function assembleContext(params: AssembleContextParams): AssembledContext
 			disableTemporalStratification:
 				settings.experiment.disableTemporalStratification,
 			labels,
+			deliveredNoteSignatures: params.deliveredNoteSignatures,
+			deliveredEventSignatures: params.deliveredEventSignatures,
 		});
 		loreBlocks.push(...manual.loreBlocks);
 		packedCandidates.push(...manual.candidates);
+		Object.assign(emittedNoteSignatures, manual.emittedNoteSignatures);
+		Object.assign(emittedEventSignatures, manual.emittedEventSignatures);
 		const existingEventIdSet = new Set(includedEventIds);
 		for (let i = 0; i < manual.includedEventIds.length; i++) {
 			const evtId = manual.includedEventIds[i]!;
@@ -1031,6 +1167,8 @@ export function assembleContext(params: AssembleContextParams): AssembledContext
 
 	return {
 		contextText,
+		deliveredNoteSignatures: emittedNoteSignatures,
+		deliveredEventSignatures: emittedEventSignatures,
 		trace: {
 			query: params.query,
 			requestedMode: params.requestedMode,

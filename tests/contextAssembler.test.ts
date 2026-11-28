@@ -7,7 +7,12 @@ import {
 	rankSectionsByBm25,
 	searchBm25,
 } from '../src/core/bm25';
-import { assembleContext } from '../src/core/contextAssembler';
+import {
+	assembleContext,
+	collectDeliveredContextFromHistory,
+} from '../src/core/contextAssembler';
+import { trimChatHistory } from '../src/core/entityPool';
+import type { PersistedChatTurn } from '../src/types';
 import { detectEntityMentionsInText } from '../src/core/entityMatcher';
 import {
 	classifyIntent,
@@ -22,6 +27,7 @@ import {
 	scoreCandidate,
 } from '../src/core/scoring';
 import { DEFAULT_SETTINGS, deepMergeSettings } from '../src/settings';
+import { formatUserMessageWithContext } from '../src/llm/prompts';
 import type {
 	GraphEdge,
 	GraphNode,
@@ -727,5 +733,245 @@ describe('contextAssembler (Stage 5 core)', () => {
 		);
 		expect(manualTrace?.included).toBe(true);
 		expect(manualTrace?.inclusionReason).toBe('custom_selection');
+	});
+
+	it('deduplicates unchanged notes via Delta-RAG history signatures while always emitting recent events and refreshing on edits or eviction', () => {
+		const baronId = 'World/NPC/Baron Keld.md';
+		const sunbladeId = 'World/Items/Sunblade.md';
+		const mythId = 'Lore/Ancient Myth.md';
+
+		// Turn 1: initial query delivers full context + events and emits note signatures
+		const turn1 = assembleContext({
+			query: 'Барон Келд',
+			requestedMode: 'PLOT_LIGHT',
+			nodes: fixture.nodes,
+			edges: fixture.edges,
+			events: fixture.events,
+			settings: makeSettings(),
+		});
+		expect(turn1.contextText).toContain('Baron Keld');
+		expect(turn1.contextText).toContain('[АКТУАЛЬНІ ПОДІЇ]');
+		expect(turn1.contextText).toContain('вбили Барона Келда');
+		expect(turn1.deliveredNoteSignatures?.[baronId]).toBeTruthy();
+
+		const history: PersistedChatTurn[] = [
+			{
+				role: 'user',
+				content: 'Барон Келд',
+				llmContent: turn1.contextText,
+				deliveredNoteSignatures: turn1.deliveredNoteSignatures,
+				deliveredEventSignatures: turn1.deliveredEventSignatures,
+			},
+			{ role: 'assistant', content: 'Відповідь 1' },
+		];
+
+		// Turn 2: identical query -> notes cached_in_history (0 lore tokens), while [АКТУАЛЬНІ ПОДІЇ] is STILL emitted
+		const delivered2 = collectDeliveredContextFromHistory(
+			trimChatHistory(history, 6),
+		);
+		const turn2 = assembleContext({
+			query: 'Барон Келд',
+			requestedMode: 'PLOT_LIGHT',
+			nodes: fixture.nodes,
+			edges: fixture.edges,
+			events: fixture.events,
+			settings: makeSettings(),
+			deliveredNoteSignatures: delivered2.noteSignatures,
+			deliveredEventSignatures: delivered2.eventSignatures,
+		});
+		expect(turn2.contextText).not.toContain('### [[Baron Keld]]');
+		expect(turn2.contextText).toContain('[АКТУАЛЬНІ ПОДІЇ]');
+		expect(turn2.contextText).toContain('вбили Барона Келда');
+		expect(turn2.trace.baseLoreTokens).toBe(0);
+		expect(turn2.trace.eventsTokens).toBeGreaterThan(0);
+		expect(turn2.trace.includedEventIds).toContain('evt-session2-keld');
+		const cachedBaron = turn2.trace.candidates.find(
+			(c) => c.nodeId === baronId,
+		);
+		expect(cachedBaron?.included).toBe(true);
+		expect(cachedBaron?.inclusionReason).toBe('cached_in_history');
+		expect(cachedBaron?.tokenCount).toBe(0);
+
+		// Turn 3: querying another unseen entity emits only the delta note
+		const turn3 = assembleContext({
+			query: 'Сонячний клинок',
+			requestedMode: 'PLOT_LIGHT',
+			nodes: fixture.nodes,
+			edges: fixture.edges,
+			events: fixture.events,
+			settings: makeSettings(),
+			deliveredNoteSignatures: delivered2.noteSignatures,
+			deliveredEventSignatures: delivered2.eventSignatures,
+		});
+		expect(turn3.contextText).toContain('Sunblade');
+		expect(turn3.contextText).not.toContain('### [[Baron Keld]]');
+		expect(turn3.deliveredNoteSignatures?.[sunbladeId]).toBeTruthy();
+
+		// Modifying Baron Keld's content invalidates its signature and refreshes the block
+		const editedNodes = fixture.nodes.map((n) =>
+			n.id === baronId
+				? { ...n, content: `${n.content}\nНовий факт про Келда.` }
+				: n,
+		);
+		const turnEdited = assembleContext({
+			query: 'Барон Келд',
+			requestedMode: 'PLOT_LIGHT',
+			nodes: editedNodes,
+			edges: fixture.edges,
+			events: fixture.events,
+			settings: makeSettings(),
+			deliveredNoteSignatures: delivered2.noteSignatures,
+			deliveredEventSignatures: delivered2.eventSignatures,
+		});
+		expect(turnEdited.contextText).toContain('Новий факт про Келда.');
+
+		// Evicting Turn 1 from trimmed history (historyTurns = 1 after adding Turn 3's Q/A) triggers re-delivery
+		history.push(
+			{
+				role: 'user',
+				content: 'Сонячний клинок',
+				llmContent: turn3.contextText,
+				deliveredNoteSignatures: turn3.deliveredNoteSignatures,
+				deliveredEventSignatures: turn3.deliveredEventSignatures,
+			},
+			{ role: 'assistant', content: 'Відповідь 2' },
+		);
+		const deliveredAfterEviction = collectDeliveredContextFromHistory(
+			trimChatHistory(history, 1),
+		);
+		expect(deliveredAfterEviction.noteSignatures.has(baronId)).toBe(false);
+		expect(deliveredAfterEviction.noteSignatures.has(sunbladeId)).toBe(
+			true,
+		);
+
+		const turnAfterEviction = assembleContext({
+			query: 'Барон Келд',
+			requestedMode: 'PLOT_LIGHT',
+			nodes: fixture.nodes,
+			edges: fixture.edges,
+			events: fixture.events,
+			settings: makeSettings(),
+			deliveredNoteSignatures: deliveredAfterEviction.noteSignatures,
+			deliveredEventSignatures: deliveredAfterEviction.eventSignatures,
+		});
+		expect(turnAfterEviction.contextText).toContain('Baron Keld');
+
+		// CUSTOM mode also deduplicates unchanged pinned notes across turns while still emitting recent events
+		const custom1 = assembleContext({
+			query: 'custom 1',
+			requestedMode: 'CUSTOM',
+			nodes: fixture.nodes,
+			edges: fixture.edges,
+			events: fixture.events,
+			settings: makeSettings(),
+			customNodeIds: [mythId, baronId],
+		});
+		expect(custom1.contextText).toContain('Ancient Myth');
+		expect(custom1.contextText).toContain('Baron Keld');
+		expect(custom1.contextText).toContain('[АКТУАЛЬНІ ПОДІЇ]');
+
+		const custom2 = assembleContext({
+			query: 'custom 2',
+			requestedMode: 'CUSTOM',
+			nodes: fixture.nodes,
+			edges: fixture.edges,
+			events: fixture.events,
+			settings: makeSettings(),
+			customNodeIds: [mythId, baronId],
+			deliveredNoteSignatures: new Map(
+				Object.entries(custom1.deliveredNoteSignatures ?? {}),
+			),
+			deliveredEventSignatures: new Map(
+				Object.entries(custom1.deliveredEventSignatures ?? {}),
+			),
+		});
+		expect(custom2.contextText).not.toContain('[БАЗОВИЙ ЛОР]');
+		expect(custom2.contextText).toContain('[АКТУАЛЬНІ ПОДІЇ]');
+		expect(custom2.contextText).toContain('вбили Барона Келда');
+		expect(custom2.trace.includedEventIds).toContain('evt-session2-keld');
+		expect(
+			custom2.trace.candidates.every(
+				(c) => c.inclusionReason === 'cached_in_history' && c.tokenCount === 0,
+			),
+		).toBe(true);
+	});
+
+	it('preserves Delta-RAG savedChatHistory fields across deepMergeSettings reload', () => {
+		const reloaded = deepMergeSettings(DEFAULT_SETTINGS, {
+			savedChatHistory: [
+				{
+					role: 'user',
+					content: 'Хто такий Барон Келд?',
+					llmContent: '<campaign_context>\n...\n</campaign_context>',
+					deliveredNoteSignatures: {
+						'World/NPC/Baron Keld.md': '123:abcd1234',
+					},
+					deliveredEventSignatures: {
+						'evt-session2-keld': '45:deadbeef',
+					},
+				},
+				{
+					role: 'assistant',
+					content: 'Відповідь моделі.',
+				},
+			],
+		});
+
+		expect(reloaded.savedChatHistory).toHaveLength(2);
+		expect(reloaded.savedChatHistory[0]).toEqual({
+			role: 'user',
+			content: 'Хто такий Барон Келд?',
+			llmContent: '<campaign_context>\n...\n</campaign_context>',
+			deliveredNoteSignatures: {
+				'World/NPC/Baron Keld.md': '123:abcd1234',
+			},
+			deliveredEventSignatures: {
+				'evt-session2-keld': '45:deadbeef',
+			},
+		});
+		expect(reloaded.savedChatHistory[1]).toEqual({
+			role: 'assistant',
+			content: 'Відповідь моделі.',
+		});
+	});
+
+	it('surfaces cached-in-history note titles and delta directives in formatUserMessageWithContext', () => {
+		// Turn 1 / no cached notes -> exact original layout, or raw query if empty
+		expect(formatUserMessageWithContext('Привіт', '', 'uk')).toBe('Привіт');
+		const turn1Msg = formatUserMessageWithContext(
+			'Що в Окхейвені?',
+			'[БАЗОВИЙ ЛОР]\nТекст',
+			'uk',
+			[],
+		);
+		expect(turn1Msg).toContain('<campaign_context>\n[БАЗОВИЙ ЛОР]\nТекст\n</campaign_context>');
+		expect(turn1Msg).not.toContain('вже передано без змін');
+
+		// Delta turn with cached titles + new context
+		const deltaMsg = formatUserMessageWithContext(
+			'Що про меч?',
+			'[БАЗОВИЙ ЛОР]\n[[Сонячний клинок]]',
+			'uk',
+			['Барон Келд', 'Окхейвен', 'Барон Келд'],
+		);
+		expect(deltaMsg).toContain(
+			'(У попередніх повідомленнях діалогу вже передано без змін: [[Барон Келд]], [[Окхейвен]])',
+		);
+		expect(deltaMsg).toContain('[БАЗОВИЙ ЛОР]\n[[Сонячний клинок]]');
+		expect(deltaMsg).toContain('також залишаються активними');
+		expect(deltaMsg).toContain('<user_query>\nЩо про меч?\n</user_query>');
+
+		// Cached-only turn (no new notes/events)
+		const cachedOnlyMsg = formatUserMessageWithContext(
+			'Нагадай про них',
+			'',
+			'ru',
+			['Барон Келд'],
+		);
+		expect(cachedOnlyMsg).toContain(
+			'<campaign_context>\n(В предыдущих сообщениях диалога уже переданы без изменений: [[Барон Келд]])\n</campaign_context>',
+		);
+		expect(cachedOnlyMsg).toContain('полный текст которых уже приведён');
+		expect(cachedOnlyMsg).toContain('<user_query>\nНагадай про них\n</user_query>');
 	});
 });

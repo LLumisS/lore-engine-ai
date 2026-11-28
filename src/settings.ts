@@ -177,6 +177,25 @@ export function deepMergeSettings(
 			? source.savedChatHistory.map((turn) => ({
 					role: turn.role,
 					content: turn.content,
+					...(typeof turn.llmContent === 'string'
+						? { llmContent: turn.llmContent }
+						: {}),
+					...(turn.deliveredNoteSignatures &&
+					typeof turn.deliveredNoteSignatures === 'object'
+						? {
+								deliveredNoteSignatures: {
+									...turn.deliveredNoteSignatures,
+								},
+							}
+						: {}),
+					...(turn.deliveredEventSignatures &&
+					typeof turn.deliveredEventSignatures === 'object'
+						? {
+								deliveredEventSignatures: {
+									...turn.deliveredEventSignatures,
+								},
+							}
+						: {}),
 				}))
 			: [...defaults.savedChatHistory],
 	};

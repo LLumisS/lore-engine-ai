@@ -43,6 +43,9 @@ const PROVIDER_SHORT_LABELS: Record<LlmProviderId, string> = {
 export interface ChatTurnResult {
 	assembled: AssembledContext;
 	assistantText: string;
+	userLlmContent: string;
+	deliveredNoteSignatures?: Record<string, string>;
+	deliveredEventSignatures?: Record<string, string>;
 	usage?: { input?: number; output?: number };
 	estimatedInputTokens: number;
 	estimatedOutputTokens: number;
@@ -515,8 +518,14 @@ export class LoreChatView extends ItemView {
 				this,
 			);
 
-			// Commit successful pair to history & persist
-			this.chatHistory.push({ role: 'user', content: query });
+			// Commit successful pair to history & persist (keep exact LLM payload for KV-cache prefix reuse)
+			this.chatHistory.push({
+				role: 'user',
+				content: query,
+				llmContent: turnResult.userLlmContent,
+				deliveredNoteSignatures: turnResult.deliveredNoteSignatures,
+				deliveredEventSignatures: turnResult.deliveredEventSignatures,
+			});
 			this.chatHistory.push({
 				role: 'assistant',
 				content: turnResult.assistantText,

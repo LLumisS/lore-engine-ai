@@ -119,6 +119,9 @@ export interface EntityPoolSnapshot {
 export interface PersistedChatTurn {
 	role: 'user' | 'assistant';
 	content: string;
+	llmContent?: string;
+	deliveredNoteSignatures?: Record<string, string>;
+	deliveredEventSignatures?: Record<string, string>;
 }
 
 export interface PluginSettings {
@@ -165,7 +168,8 @@ export type CandidateInclusionReason =
 	| 'anchor'
 	| 'entity_pool'
 	| 'graph_neighbor'
-	| 'custom_selection';
+	| 'custom_selection'
+	| 'cached_in_history';
 
 export type CandidateExclusionReason =
 	| 'over_budget'
@@ -215,6 +219,8 @@ export interface RetrievalTrace {
 export interface AssembledContext {
 	contextText: string;
 	trace: RetrievalTrace;
+	deliveredNoteSignatures?: Record<string, string>;
+	deliveredEventSignatures?: Record<string, string>;
 }
 
 export interface GraphStats {

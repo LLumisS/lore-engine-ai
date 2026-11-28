@@ -227,6 +227,8 @@ export const ru: TranslationDictionary = {
 	inspectorPathLine: 'Путь: {path}',
 	inspectorSectionsLine: 'Секции: {sections}',
 	inspectorContextOutputTitle: 'Собранный контекст',
+	inspectorDeltaHistoryNote:
+		'Режим дозагрузки (Delta-RAG): {count} заметок уже передано в предыдущих сообщениях диалога и остаются в контексте модели: {notes}. Ниже показаны только новые/обновлённые блоки и актуальные события этого шага.',
 	inspectorCopyBtn: 'Скопировать контекст',
 	inspectorCopiedNotice: 'Контекст скопирован в буфер обмена.',
 	inspectorEmptyContext: '(Контекст пуст для этого запроса)',

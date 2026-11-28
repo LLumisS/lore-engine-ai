@@ -21,6 +21,7 @@ export interface ContextInspectorModalOptions {
 	lang: UiLanguage;
 	nodes: GraphNode[];
 	initialResult?: AssembledContext | null;
+	initialCachedInHistoryTitles?: string[];
 	onAssemble: (
 		query: string,
 		mode: Exclude<RetrievalMode, 'CUSTOM'>,
@@ -36,6 +37,7 @@ export class ContextInspectorModal extends Modal {
 	private queryValue = '';
 	private selectedMode: Exclude<RetrievalMode, 'CUSTOM'> = 'AUTO';
 	private lastResult: AssembledContext | null = null;
+	private cachedInHistoryTitles: string[] = [];
 	private showAllCandidates = false;
 	private resultsEl: HTMLElement | null = null;
 	private abortController: AbortController | null = null;
@@ -45,6 +47,9 @@ export class ContextInspectorModal extends Modal {
 		this.lang = options.lang;
 		this.nodes = options.nodes;
 		this.lastResult = options.initialResult ?? null;
+		this.cachedInHistoryTitles = [
+			...(options.initialCachedInHistoryTitles ?? []),
+		];
 		this.queryValue = options.initialResult?.trace.query ?? '';
 		this.onAssemble = options.onAssemble;
 	}
@@ -142,6 +147,7 @@ export class ContextInspectorModal extends Modal {
 				return;
 			}
 			this.lastResult = assembled;
+			this.cachedInHistoryTitles = [];
 			this.showAllCandidates = false;
 			this.renderResult(assembled);
 		} catch (error) {
@@ -232,11 +238,11 @@ export class ContextInspectorModal extends Modal {
 						: 'lore-badge lore-badge-warning',
 					text: candidate.included
 						? formatMessage(t(this.lang, 'inspectorIncludedBadge'), {
-								reason: candidate.inclusionReason ?? 'anchor',
-							})
+							reason: candidate.inclusionReason ?? 'anchor',
+						})
 						: formatMessage(t(this.lang, 'inspectorExcludedBadge'), {
-								reason: candidate.exclusionReason ?? 'over_budget',
-							}),
+							reason: candidate.exclusionReason ?? 'over_budget',
+						}),
 				});
 
 				const b = candidate.scoreBreakdown;
@@ -293,8 +299,8 @@ export class ContextInspectorModal extends Modal {
 					text: this.showAllCandidates
 						? t(this.lang, 'inspectorShowLessBtn')
 						: formatMessage(t(this.lang, 'inspectorShowMoreBtn'), {
-								count: remaining,
-							}),
+							count: remaining,
+						}),
 				});
 				toggleBtn.addEventListener('click', () => {
 					this.showAllCandidates = !this.showAllCandidates;
@@ -319,6 +325,37 @@ export class ContextInspectorModal extends Modal {
 				);
 			})
 			.setHeading();
+
+		const mergedCachedTitles: string[] = [];
+		const seenCachedTitles = new Set<string>();
+		for (const title of this.cachedInHistoryTitles) {
+			const clean = title.trim();
+			if (clean && !seenCachedTitles.has(clean)) {
+				seenCachedTitles.add(clean);
+				mergedCachedTitles.push(clean);
+			}
+		}
+		for (const candidate of trace.candidates) {
+			if (candidate.inclusionReason === 'cached_in_history') {
+				const clean = candidate.title.trim();
+				if (clean && !seenCachedTitles.has(clean)) {
+					seenCachedTitles.add(clean);
+					mergedCachedTitles.push(clean);
+				}
+			}
+		}
+
+		if (mergedCachedTitles.length > 0) {
+			container.createDiv({
+				cls: 'lore-event-card lore-inspector-summary',
+				text: formatMessage(t(this.lang, 'inspectorDeltaHistoryNote'), {
+					count: mergedCachedTitles.length,
+					notes: mergedCachedTitles
+						.map((title) => `[[${title}]]`)
+						.join(', '),
+				}),
+			});
+		}
 
 		container.createEl('pre', {
 			cls: 'lore-ping-output lore-inspector-context',

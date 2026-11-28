@@ -230,6 +230,8 @@ export const en: TranslationDictionary = {
 	inspectorPathLine: 'Path: {path}',
 	inspectorSectionsLine: 'Sections: {sections}',
 	inspectorContextOutputTitle: 'Assembled context',
+	inspectorDeltaHistoryNote:
+		'Incremental context (Delta-RAG): {count} notes were already sent in earlier chat turns and remain in the model context: {notes}. Only newly added/updated blocks and recent events for this turn are shown below.',
 	inspectorCopyBtn: 'Copy context',
 	inspectorCopiedNotice: 'Context copied to clipboard.',
 	inspectorEmptyContext: '(Context is empty for this query)',

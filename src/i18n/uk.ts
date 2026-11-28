@@ -225,6 +225,8 @@ export const uk = {
 	inspectorPathLine: 'Шлях: {path}',
 	inspectorSectionsLine: 'Секції: {sections}',
 	inspectorContextOutputTitle: 'Зібраний контекст',
+	inspectorDeltaHistoryNote:
+		'Режим довантаження (Delta-RAG): {count} нотаток уже передано в попередніх повідомленнях діалогу та залишаються в контексті моделі: {notes}. Нижче показано лише нові/оновлені блоки та актуальні події цього кроку.',
 	inspectorCopyBtn: 'Скопіювати контекст',
 	inspectorCopiedNotice: 'Контекст скопійовано в буфер обміну.',
 	inspectorEmptyContext: '(Контекст порожній для цього запиту)',

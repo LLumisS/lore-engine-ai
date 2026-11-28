@@ -1,5 +1,8 @@
 import { Notice, TFile, type Plugin } from 'obsidian';
-import { assembleContext } from './core/contextAssembler';
+import {
+	assembleContext,
+	collectDeliveredContextFromHistory,
+} from './core/contextAssembler';
 import {
 	detectEntityMentionsInText,
 	matchEntityName,
@@ -86,6 +89,7 @@ export class LoreEngineApp implements LoreChatViewHost {
 	private activeAbortControllers = new Set<AbortController>();
 	private pendingSelfMetadataUpdates = new Set<string>();
 	private lastAssembledContext: AssembledContext | null = null;
+	private lastCachedInHistoryTitles: string[] = [];
 	private persistTimerId: number | null = null;
 
 	constructor(plugin: PluginBridge) {
@@ -443,6 +447,7 @@ export class LoreEngineApp implements LoreChatViewHost {
 	clearChatSession(): void {
 		this.entityPool.clear();
 		this.plugin.settings.savedChatHistory = [];
+		this.lastCachedInHistoryTitles = [];
 		this.scheduleSaveSessionState();
 	}
 
@@ -630,6 +635,7 @@ export class LoreEngineApp implements LoreChatViewHost {
 			mechanicsRulesText,
 		});
 
+		this.lastCachedInHistoryTitles = [];
 		this.lastAssembledContext = result;
 		await appendRetrievalTraceLog(this.plugin.app, this.pluginDir, {
 			query: params.query,
@@ -700,7 +706,13 @@ export class LoreEngineApp implements LoreChatViewHost {
 			);
 		}
 
-		// 2. Assemble context using updated LRU activePoolIds (or fresh CUSTOM selection)
+		// 2. Assemble Delta-RAG context against still-active trimmed history turns
+		const trimmedHistory = trimChatHistory(
+			params.history,
+			settings.historyTurns,
+		);
+		const deliveredFromHistory =
+			collectDeliveredContextFromHistory(trimmedHistory);
 		const mechanicsRulesText = await loadMechanicsRulesText(
 			this.plugin.app,
 			settings,
@@ -717,8 +729,24 @@ export class LoreEngineApp implements LoreChatViewHost {
 			vectorTypeWeights: precomputedTypeWeights,
 			activePoolIds: this.entityPool.getActiveIds(),
 			customNodeIds: settings.customSelectedNodeIds,
+			deliveredNoteSignatures:
+				params.mode === 'MECHANICS'
+					? undefined
+					: deliveredFromHistory.noteSignatures,
 			mechanicsRulesText,
 		});
+
+		const isMechanics = assembled.trace.resolvedMode === 'MECHANICS';
+		const nodeTitleById = new Map(nodes.map((node) => [node.id, node.title]));
+		const cachedNoteTitles: string[] = [];
+		if (!isMechanics) {
+			for (const nodeId of deliveredFromHistory.noteSignatures.keys()) {
+				if (!assembled.deliveredNoteSignatures?.[nodeId]) {
+					cachedNoteTitles.push(nodeTitleById.get(nodeId) ?? nodeId);
+				}
+			}
+		}
+		this.lastCachedInHistoryTitles = isMechanics ? [] : cachedNoteTitles;
 
 		this.lastAssembledContext = assembled;
 		await appendRetrievalTraceLog(this.plugin.app, this.pluginDir, {
@@ -728,25 +756,24 @@ export class LoreEngineApp implements LoreChatViewHost {
 		});
 		params.onContextReady(assembled);
 
-		// 3. Build concise system prompt + context-wrapped user turn + stream LLM response
-		const isMechanics = assembled.trace.resolvedMode === 'MECHANICS';
+		// 3. Build concise system prompt + append-only history + delta-context user turn
 		const systemPrompt = isMechanics
 			? assembled.contextText || mechanicsRulesText
 			: getChatLoreSystemPrompt(lang);
 
-		const trimmedHistory = trimChatHistory(
-			params.history,
-			settings.historyTurns,
-		);
 		const lastUserContent = isMechanics
 			? params.query
 			: formatUserMessageWithContext(
 					params.query,
 					assembled.contextText,
 					lang,
+					cachedNoteTitles,
 				);
 		const llmMessages = [
-			...trimmedHistory,
+			...trimmedHistory.map((turn) => ({
+				role: turn.role,
+				content: turn.llmContent ?? turn.content,
+			})),
 			{ role: 'user' as const, content: lastUserContent },
 		];
 
@@ -783,6 +810,11 @@ export class LoreEngineApp implements LoreChatViewHost {
 		return {
 			assembled,
 			assistantText: streamResult.text,
+			userLlmContent: lastUserContent,
+			deliveredNoteSignatures: isMechanics
+				? undefined
+				: assembled.deliveredNoteSignatures,
+			deliveredEventSignatures: undefined,
 			usage: streamResult.usage,
 			estimatedInputTokens: totalEstimatedInput,
 			estimatedOutputTokens: totalEstimatedOutput,
@@ -795,6 +827,7 @@ export class LoreEngineApp implements LoreChatViewHost {
 			lang: this.plugin.settings.uiLanguage,
 			nodes: this.graphIndex.getNodes(),
 			initialResult: this.lastAssembledContext,
+			initialCachedInHistoryTitles: this.lastCachedInHistoryTitles,
 			onAssemble: (query, mode, signal) =>
 				this.assembleContextForQuery({ query, mode, signal }),
 		}).open();

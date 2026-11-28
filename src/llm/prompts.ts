@@ -25,7 +25,7 @@ const CHAT_LORE_SYSTEM_PROMPTS: Record<UiLanguage, string> = {
 	uk: `Ти — LoreEngine AI, інтелектуальний асистент Майстра настільних рольових ігор (TTRPG) для підготовки кампаній.
 
 ПРАВИЛА РОБОТИ З КОНТЕКСТОМ:
-1. Блок <campaign_context> у повідомленні користувача містить довідковий матеріал ([БАЗОВИЙ ЛОР] та [АКТУАЛЬНІ ПОДІЇ]). Головна мета — точно та безпосередньо виконати запит із блоку <user_query>, використовуючи довідковий контекст і загальну логіку системи правил. Не переказуй сторонні нотатки з контексту, якщо цього не вимагає запит.
+1. Блоки <campaign_context> у поточному та попередніх повідомленнях користувача містять довідковий матеріал ([БАЗОВИЙ ЛОР] та [АКТУАЛЬНІ ПОДІЇ]); раніше передані незмінні нотатки можуть не дублюватися повторно. Головна мета — точно та безпосередньо виконати запит із поточного блоку <user_query>, використовуючи весь наявний довідковий контекст і загальну логіку системи правил. Не переказуй сторонні нотатки з контексту, якщо цього не вимагає запит.
 2. Якщо у наданому контексті бракує фактів про світ кампанії, прямо вкажи про це (не видавай вигадку за встановлений канон), але можеш запропонувати свої ідеї або варіанти розвитку подій для Майстра, чітко позначивши їх як пропозиції.
 3. Органічно вбудовуй вікіпосилання [[Назва нотатки]] безпосередньо в текст при першому згадуванні сутності (наприклад, «[[Барон Келд]] загинув…»). Не дублюй вікіпосилання в кінці речень або абзаців як виноску.
 4. Блок [АКТУАЛЬНІ ПОДІЇ] має НАЙВИЩИЙ ПРІОРИТЕТ. Якщо поточний стан сутності в подіях суперечить опису в [БАЗОВОМУ ЛОРІ] (наприклад, персонаж загинув, локацію зруйновано), суворо дотримуйся стану з [АКТУАЛЬНІ ПОДІЇ] і не супереч йому.
@@ -33,7 +33,7 @@ const CHAT_LORE_SYSTEM_PROMPTS: Record<UiLanguage, string> = {
 	ru: `Ты — LoreEngine AI, интеллектуальный ассистент Мастера настольных ролевых игр (TTRPG) для подготовки кампаний.
 
 ПРАВИЛА РАБОТЫ С КОНТЕКСТОМ:
-1. Блок <campaign_context> в сообщении пользователя содержит справочный материал ([БАЗОВЫЙ ЛОР] и [АКТУАЛЬНЫЕ СОБЫТИЯ]). Главная цель — точно и напрямую выполнить запрос из блока <user_query>, опираясь на справочный контекст и общую логику системы правил. Не пересказывай посторонние заметки из контекста, если этого не требует запрос.
+1. Блоки <campaign_context> в текущем и предыдущих сообщениях пользователя содержат справочный материал ([БАЗОВЫЙ ЛОР] и [АКТУАЛЬНЫЕ СОБЫТИЯ]); ранее переданные неизменные заметки могут не дублироваться повторно. Главная цель — точно и напрямую выполнить запрос из текущего блока <user_query>, опираясь на весь доступный справочный контекст и общую логику системы правил. Не пересказывай посторонние заметки из контекста, если этого не требует запрос.
 2. Если в предоставленном контексте не хватает фактов о мире кампании, прямо скажи об этом (не выдавай выдумку за установленный канон), но можешь предложить свои идеи и варианты для Мастера, явно обозначив их как предложения.
 3. Органично встраивай вики-ссылки [[Название заметки]] непосредственно в текст при первом упоминании сущности (например, «[[Барон Келд]] погиб…»). Не дублируй вики-ссылки в конце предложений или абзацев в виде сноски.
 4. Блок [АКТУАЛЬНЫЕ СОБЫТИЯ] имеет НАИВЫСШИЙ ПРИОРИТЕТ. Если текущее состояние сущности в событиях противоречит описанию в [БАЗОВОМ ЛОРЕ] (например, персонаж погиб, локация разрушена), строго следуй состоянию из [АКТУАЛЬНЫЕ СОБЫТИЯ] и не противоречь ему.
@@ -41,7 +41,7 @@ const CHAT_LORE_SYSTEM_PROMPTS: Record<UiLanguage, string> = {
 	en: `You are LoreEngine AI, an intelligent TTRPG Game Master assistant for campaign preparation.
 
 CONTEXT RULES:
-1. The <campaign_context> block in the user message provides reference material ([BASE LORE] and [RECENT EVENTS]). Your primary goal is to directly and accurately fulfill the request in <user_query> using that reference material and general game-system logic. Do not dump or summarize unrelated notes unless requested.
+1. The <campaign_context> blocks in the current and earlier user messages provide authoritative reference material ([BASE LORE] and [RECENT EVENTS]); previously supplied unchanged notes may not be repeated. Your primary goal is to directly and accurately fulfill the request in the current <user_query> using all available reference material and general game-system logic. Do not dump or summarize unrelated notes unless requested.
 2. When the provided context lacks established campaign facts, explicitly state what is missing rather than presenting invention as canon, and you may offer creative ideas or options for the GM clearly marked as suggestions.
 3. Weave wikilinks [[Note Title]] naturally inline at the first mention of an entity (e.g., "[[Baron Keld]] was killed..."). Do not repeat or append wikilinks as trailing footnotes at the end of sentences or paragraphs.
 4. The [RECENT EVENTS] block has the HIGHEST PRIORITY. If an entity's current state in events contradicts static descriptions in [BASE LORE], strictly follow [RECENT EVENTS] and never contradict it.
@@ -60,6 +60,30 @@ const USER_CONTEXT_DIRECTIVES: Record<UiLanguage, string> = {
 	en: 'Above is the campaign reference context. Rely on its facts and constraints, and primarily fulfill the exact user request below:',
 };
 
+const USER_DELTA_CONTEXT_DIRECTIVES: Record<UiLanguage, string> = {
+	uk: 'Вище наведено оновлений або додатковий довідковий контекст кампанії; нотатки з попередніх блоків <campaign_context> у цьому діалозі також залишаються активними. Дотримуйся всіх наведених фактів і правил, але в першу чергу точно виконай запит користувача нижче:',
+	ru: 'Выше приведён обновлённый или дополнительный справочный контекст кампании; заметки из предыдущих блоков <campaign_context> в этом диалоге также остаются активными. Опирайся на все приведённые факты и ограничения, но в первую очередь точно выполни запрос пользователя ниже:',
+	en: 'Above is the updated or additional campaign reference context; notes from earlier <campaign_context> blocks in this conversation also remain active. Rely on all provided facts and constraints, and primarily fulfill the exact user request below:',
+};
+
+const USER_CACHED_ONLY_DIRECTIVES: Record<UiLanguage, string> = {
+	uk: 'Вище перелічено активні нотатки, повний текст яких уже наведено в попередніх блоках <campaign_context> цього діалогу. Дотримуйся наведених у них фактів і правил, але в першу чергу точно виконай запит користувача нижче:',
+	ru: 'Выше перечислены активные заметки, полный текст которых уже приведён в предыдущих блоках <campaign_context> этого диалога. Опирайся на приведённые в них факты и ограничения, но в первую очередь точно выполни запрос пользователя ниже:',
+	en: 'Above are the active notes whose full text was already supplied in earlier <campaign_context> blocks of this conversation. Rely on their facts and constraints, and primarily fulfill the exact user request below:',
+};
+
+const CACHED_NOTES_HEADERS: Record<
+	UiLanguage,
+	(formattedTitles: string) => string
+> = {
+	uk: (formattedTitles) =>
+		`(У попередніх повідомленнях діалогу вже передано без змін: ${formattedTitles})`,
+	ru: (formattedTitles) =>
+		`(В предыдущих сообщениях диалога уже переданы без изменений: ${formattedTitles})`,
+	en: (formattedTitles) =>
+		`(Already provided unchanged in earlier conversation turns: ${formattedTitles})`,
+};
+
 /**
  * Places retrieved campaign context before the user's request inside the user turn
  * so long-context models do not lose the primary instruction behind a large system block.
@@ -68,14 +92,43 @@ export function formatUserMessageWithContext(
 	query: string,
 	contextText: string,
 	lang: UiLanguage,
+	cachedNoteTitles?: readonly string[],
 ): string {
 	const trimmedContext = contextText.trim();
-	if (trimmedContext.length === 0) {
+	const cleanCachedTitles: string[] = [];
+	const seenTitles = new Set<string>();
+	for (const title of cachedNoteTitles ?? []) {
+		const clean = title.trim();
+		if (clean && !seenTitles.has(clean)) {
+			seenTitles.add(clean);
+			cleanCachedTitles.push(clean);
+		}
+	}
+
+	if (trimmedContext.length === 0 && cleanCachedTitles.length === 0) {
 		return query;
 	}
-	const directive =
-		USER_CONTEXT_DIRECTIVES[lang] ?? USER_CONTEXT_DIRECTIVES.uk;
-	return `<campaign_context>\n${trimmedContext}\n</campaign_context>\n\n${directive}\n<user_query>\n${query}\n</user_query>`;
+
+	if (cleanCachedTitles.length === 0) {
+		const directive =
+			USER_CONTEXT_DIRECTIVES[lang] ?? USER_CONTEXT_DIRECTIVES.uk;
+		return `<campaign_context>\n${trimmedContext}\n</campaign_context>\n\n${directive}\n<user_query>\n${query}\n</user_query>`;
+	}
+
+	const formattedTitles = cleanCachedTitles
+		.map((title) => `[[${title}]]`)
+		.join(', ');
+	const formatHeader = CACHED_NOTES_HEADERS[lang] ?? CACHED_NOTES_HEADERS.uk;
+	const cachedHeaderLine = formatHeader(formattedTitles);
+	const body = trimmedContext
+		? `${cachedHeaderLine}\n\n${trimmedContext}`
+		: cachedHeaderLine;
+	const directive = trimmedContext
+		? (USER_DELTA_CONTEXT_DIRECTIVES[lang] ??
+			USER_DELTA_CONTEXT_DIRECTIVES.uk)
+		: (USER_CACHED_ONLY_DIRECTIVES[lang] ?? USER_CACHED_ONLY_DIRECTIVES.uk);
+
+	return `<campaign_context>\n${body}\n</campaign_context>\n\n${directive}\n<user_query>\n${query}\n</user_query>`;
 }
 
 export const MECHANICS_SYSTEM_PROMPT_DND5E = `Ти — LoreEngine AI у режимі механіка та балансування бойових сцен (за замовчуванням D&D 5e).
